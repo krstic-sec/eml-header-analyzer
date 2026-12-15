@@ -1,0 +1,30 @@
+# Maven build & compiled artifacts
+target/
+*.jar
+*.war
+*.ear
+*.class
+
+# Local forensic data, persisted cases & API keys (
+data/
+EML-Forensics-Data/
+config.json
+*.eml
+*.msg
+
+# Packaged desktop binaries & installers
+*.exe
+*.msi
+*.lnk
+EML-Forensics-App/
+
+# IDE & OS files
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+nbproject/private/
+.DS_Store
+Thumbs.db

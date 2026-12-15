@@ -1,0 +1,2302 @@
+"use strict";
+
+(() => {
+    const state = {
+        airGapped: false,
+        redactPii: false,
+        leftPaneCollapsed: false,
+        unredactedRawInput: "",
+        unredactedAnalysis: null,
+        redactedAnalysis: null,
+        currentAnalysis: null,
+        batchResult: null,
+        activeTab: "overview",
+        highlightPreviewLinks: false,
+        cases: [],
+        selectedCaseId: null,
+        selectedCase: null,
+        activeExportContent: "",
+        activeExportIndex: -1
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    const dom = {
+        workspaceGrid: $("workspaceGrid"),
+        leftPane: $("leftPane"),
+        toggleLeftPaneBtn: $("toggleLeftPaneBtn"),
+        topArtifactName: $("topArtifactName"),
+        topCaseId: $("topCaseId"),
+        topSha256: $("topSha256"),
+        airGapToggleBtn: $("airGapToggleBtn"),
+        redactPiiToggleBtn: $("redactPiiToggleBtn"),
+        topRiskBadge: $("topRiskBadge"),
+        topConfBadge: $("topConfBadge"),
+        topHopCount: $("topHopCount"),
+        topProcTime: $("topProcTime"),
+        jumpCasesBtn: $("jumpCasesBtn"),
+        jumpExportBtn: $("jumpExportBtn"),
+        resetViewBtn: $("resetViewBtn"),
+        openSettingsBtn: $("openSettingsBtn"),
+        exitAppBtn: $("exitAppBtn"),
+
+        modeEditorBtn: $("modeEditorBtn"),
+        modeHighlightBtn: $("modeHighlightBtn"),
+        clearInputBtn: $("clearInputBtn"),
+        analyzeRawBtn: $("analyzeRawBtn"),
+        dropzone: $("dropzone"),
+        fileInput: $("fileInput"),
+        selectedFileLabel: $("selectedFileLabel"),
+        errorBanner: $("errorBanner"),
+        rawHeadersInput: $("rawHeadersInput"),
+        rawViewer: $("rawViewer"),
+        leftStatusText: $("leftStatusText"),
+        leftLineCount: $("leftLineCount"),
+
+        emptyState: $("emptyState"),
+        resultsSection: $("resultsSection"),
+        tabBtnCampaign: $("tabBtnCampaign"),
+
+        tabCountOverview: $("tabCountOverview"),
+        tabCountRouting: $("tabCountRouting"),
+        tabCountDns: $("tabCountDns"),
+        tabCountMime: $("tabCountMime"),
+        tabCountLinks: $("tabCountLinks"),
+        tabCountTimeline: $("tabCountTimeline"),
+        tabCountGraph: $("tabCountGraph"),
+        tabCountCases: $("tabCountCases"),
+        tabCountCampaign: $("tabCountCampaign"),
+
+        intelStatusMeta: $("intelStatusMeta"),
+        riskBigNum: $("riskBigNum"),
+        riskScaleText: $("riskScaleText"),
+        riskBarFill: $("riskBarFill"),
+        confidenceLine: $("confidenceLine"),
+        verdictBadgesRow: $("verdictBadgesRow"),
+        socVerdictText: $("socVerdictText"),
+        confidenceRationaleText: $("confidenceRationaleText"),
+        mitreContainer: $("mitreContainer"),
+        categoryBarsContainer: $("categoryBarsContainer"),
+        correlationsContainer: $("correlationsContainer"),
+        correlationCountMeta: $("correlationCountMeta"),
+        findingsContainer: $("findingsContainer"),
+        findingsCountMeta: $("findingsCountMeta"),
+        scoreBreakdownBody: $("scoreBreakdownBody"),
+        breakdownCountMeta: $("breakdownCountMeta"),
+        envelopeTimestamp: $("envelopeTimestamp"),
+        envelopeTableBody: $("envelopeTableBody"),
+
+        routingChainMeta: $("routingChainMeta"),
+        hopChainContainer: $("hopChainContainer"),
+        routingIpCount: $("routingIpCount"),
+        ipChainStrip: $("ipChainStrip"),
+        routingHopCount: $("routingHopCount"),
+        receivedTableBody: $("receivedTableBody"),
+
+        authHeaderGrid: $("authHeaderGrid"),
+        dkimCryptoMeta: $("dkimCryptoMeta"),
+        dkimCryptoContainer: $("dkimCryptoContainer"),
+        arcStatusMeta: $("arcStatusMeta"),
+        arcContainer: $("arcContainer"),
+        rdapContainer: $("rdapContainer"),
+        dnsTargetDomain: $("dnsTargetDomain"),
+        liveDnsContainer: $("liveDnsContainer"),
+
+        multipartStatusMeta: $("multipartStatusMeta"),
+        mimeTreeContainer: $("mimeTreeContainer"),
+        htmlFindingsCount: $("htmlFindingsCount"),
+        htmlFindingsContainer: $("htmlFindingsContainer"),
+        pixelCountMeta: $("pixelCountMeta"),
+        pixelsContainer: $("pixelsContainer"),
+        toggleHighlightLinksBtn: $("toggleHighlightLinksBtn"),
+        previewFrameWrap: $("previewFrameWrap"),
+        sandboxedPreviewFrame: $("sandboxedPreviewFrame"),
+        noHtmlPreviewMsg: $("noHtmlPreviewMsg"),
+
+        linksCountMeta: $("linksCountMeta"),
+        linksContainer: $("linksContainer"),
+        qrCountMeta: $("qrCountMeta"),
+        qrContainer: $("qrContainer"),
+        attachmentsCountMeta: $("attachmentsCountMeta"),
+        attachmentsContainer: $("attachmentsContainer"),
+
+        timelineCountMeta: $("timelineCountMeta"),
+        timelineContainer: $("timelineContainer"),
+
+        iocGraphMeta: $("iocGraphMeta"),
+        iocGraphWrap: $("iocGraphWrap"),
+        iocGraphSvg: $("iocGraphSvg"),
+        iocGraphTip: $("iocGraphTip"),
+        resetGraphZoomBtn: $("resetGraphZoomBtn"),
+
+        refreshCasesBtn: $("refreshCasesBtn"),
+        casesListContainer: $("casesListContainer"),
+        caseDetailTitle: $("caseDetailTitle"),
+        openCaseAnalysisBtn: $("openCaseAnalysisBtn"),
+        exportCaseJsonBtn: $("exportCaseJsonBtn"),
+        deleteCaseBtn: $("deleteCaseBtn"),
+        caseDetailBody: $("caseDetailBody"),
+
+        exportCaseMeta: $("exportCaseMeta"),
+        exportCardsGrid: $("exportCardsGrid"),
+        exportPreviewSection: $("exportPreviewSection"),
+        exportPreviewTitle: $("exportPreviewTitle"),
+        copyExportPreviewBtn: $("copyExportPreviewBtn"),
+        exportPreviewCode: $("exportPreviewCode"),
+
+        batchSummaryMeta: $("batchSummaryMeta"),
+        batchFilesContainer: $("batchFilesContainer"),
+        campaignStatusBadge: $("campaignStatusBadge"),
+        campaignCorrelationContainer: $("campaignCorrelationContainer"),
+
+        settingsModal: $("settingsModal"),
+        closeSettingsTopBtn: $("closeSettingsTopBtn"),
+        closeSettingsBtn: $("closeSettingsBtn"),
+        saveSettingsBtn: $("saveSettingsBtn"),
+        settingsDataDir: $("settingsDataDir"),
+        vtMaskedInfo: $("vtMaskedInfo"),
+        vtStatusBadge: $("vtStatusBadge"),
+        vtApiKeyInput: $("vtApiKeyInput"),
+        clearVtKeyBtn: $("clearVtKeyBtn"),
+        abuseMaskedInfo: $("abuseMaskedInfo"),
+        abuseStatusBadge: $("abuseStatusBadge"),
+        abuseApiKeyInput: $("abuseApiKeyInput"),
+        clearAbuseKeyBtn: $("clearAbuseKeyBtn"),
+
+        shutdownModal: $("shutdownModal"),
+        cancelShutdownBtn: $("cancelShutdownBtn"),
+        confirmShutdownBtn: $("confirmShutdownBtn"),
+
+        toast: $("toast")
+    };
+
+    // ---------- Helpers ----------
+    function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+    }
+
+    function clearNode(node) {
+        while (node.firstChild) node.removeChild(node.firstChild);
+    }
+
+    function sevClass(sev) {
+        const s = String(sev || "INFO").toUpperCase();
+        if (s === "CRITICAL" || s === "MALICIOUS" || s === "LIKELY_MALICIOUS") return "sev-CRITICAL";
+        if (s === "HIGH" || s === "HIGHLY_SUSPICIOUS") return "sev-HIGH";
+        if (s === "MEDIUM" || s === "SUSPICIOUS") return "sev-MEDIUM";
+        if (s === "LOW" || s === "BENIGN" || s === "BENIGN_LOW_RISK") return "sev-LOW";
+        return "sev-INFO";
+    }
+
+    function statusClass(st) {
+        const s = String(st || "").toUpperCase();
+        if (s === "PASS" || s === "CLEAN" || s === "VALID") return "st-ok";
+        if (s === "FAIL" || s === "MALICIOUS" || s === "INVALID" || s === "SOFTFAIL" || s === "TEMPERROR" || s === "PERMERROR") return "st-bad";
+        if (s === "WARN" || s === "SUSPICIOUS" || s === "NEUTRAL" || s === "LOOKUP_FAILED" || s === "RATE_LIMITED") return "st-warn";
+        return "st-na";
+    }
+
+    function riskColor(score) {
+        if (score >= 75) return "var(--crit)";
+        if (score >= 50) return "var(--high)";
+        if (score >= 25) return "var(--med)";
+        return "var(--low)";
+    }
+
+    function safeHttpsLink(url, className, label) {
+        if (typeof url === "string" && (url.startsWith("https://") || url.startsWith("http://"))) {
+            const text = (label !== undefined && label !== null) ? label : url;
+            const a = el("a", className || "", text);
+            a.href = url;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            return a;
+        }
+        return el("span", className || "", label || "");
+    }
+
+    function showToast(msg) {
+        dom.toast.textContent = msg;
+        dom.toast.hidden = false;
+        clearTimeout(showToast._timer);
+        showToast._timer = setTimeout(() => { dom.toast.hidden = true; }, 2000);
+    }
+
+    function copyText(value, label) {
+        if (!value) return;
+        const done = () => showToast("COPIED: " + (label || value));
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(value).then(done).catch(() => fallbackCopy(value, done));
+        } else {
+            fallbackCopy(value, done);
+        }
+    }
+
+    function fallbackCopy(val, cb) {
+        const ta = document.createElement("textarea");
+        ta.value = val;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand("copy"); } catch (_) {}
+        document.body.removeChild(ta);
+        if (cb) cb();
+    }
+
+    function copyableSpan(text, copyValue, extraClass) {
+        const span = el("span", "copyable" + (extraClass ? " " + extraClass : ""), text);
+        span.title = "Click to copy";
+        span.addEventListener("click", (e) => {
+            e.stopPropagation();
+            copyText(copyValue !== undefined ? copyValue : text, text);
+            span.classList.add("copied");
+            setTimeout(() => span.classList.remove("copied"), 800);
+        });
+        return span;
+    }
+
+    function formatBytes(bytes) {
+        if (!bytes || bytes < 1024) return (bytes || 0) + " B";
+        if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+        return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+    }
+
+    function showError(msg) {
+        dom.errorBanner.textContent = "ERROR: " + msg;
+        dom.errorBanner.hidden = false;
+    }
+
+    function hideError() {
+        dom.errorBanner.hidden = true;
+        dom.errorBanner.textContent = "";
+    }
+
+    function setBusy(busy, label) {
+        dom.analyzeRawBtn.disabled = busy;
+        dom.leftStatusText.classList.toggle("busy", busy);
+        if (busy) {
+            dom.leftStatusText.textContent = label || "ANALYZING ARTIFACT...";
+        } else {
+            const modeStr = state.airGapped
+                ? "ENGINE READY · AIR-GAPPED (ZERO EGRESS)"
+                : "ENGINE READY · ONLINE THREAT INTEL";
+            dom.leftStatusText.textContent = modeStr + (state.redactPii ? " · PII REDACTED" : "");
+        }
+    }
+
+    function toggleLeftPane(forceCollapsed) {
+        state.leftPaneCollapsed = typeof forceCollapsed === "boolean" ? forceCollapsed : !state.leftPaneCollapsed;
+        dom.workspaceGrid.classList.toggle("left-collapsed", state.leftPaneCollapsed);
+        dom.toggleLeftPaneBtn.classList.toggle("collapsed", state.leftPaneCollapsed);
+        dom.toggleLeftPaneBtn.setAttribute("aria-expanded", String(!state.leftPaneCollapsed));
+        dom.toggleLeftPaneBtn.textContent = state.leftPaneCollapsed ? "[ \u25B6 SHOW HEADERS ]" : "[ \u25C0 HIDE HEADERS ]";
+    }
+
+    function isPrivateIpv4Client(ip) {
+        const parts = ip.split(".").map(Number);
+        if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return false;
+        const [a, b] = parts;
+        return a === 10 || a === 127 || a === 0
+            || (a === 172 && b >= 16 && b <= 31)
+            || (a === 192 && b === 168)
+            || (a === 169 && b === 254);
+    }
+
+    function redactRawTextClient(rawText, analysisHint) {
+        if (!rawText) return rawText;
+        const recipientEmails = new Set();
+        const recipientDomains = new Set();
+        const internalHosts = new Set();
+        const publicTransit = [
+            "google.com", "gmail.com", "googlemail.com", "outlook.com", "office365.com",
+            "microsoft.com", "yahoodns.net", "yahoo.com", "icloud.com", "protonmail.ch",
+            "proton.me", "outbound-relay.org", "cloudflare.com", "amazonses.com", "sendgrid.net", "mailgun.org"
+        ];
+        const isPub = (h) => publicTransit.some((p) => h === p || h.endsWith("." + p));
+
+        const addEmail = (em) => {
+            const clean = em.trim().toLowerCase();
+            const at = clean.indexOf("@");
+            if (at > 0) {
+                recipientEmails.add(clean);
+                recipientDomains.add(clean.slice(at + 1));
+            }
+        };
+
+        if (analysisHint) {
+            if (analysisHint.to) {
+                (analysisHint.to.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || []).forEach(addEmail);
+            }
+            const hops = analysisHint.receivedHops || [];
+            hops.forEach((hop, idx) => {
+                const hasInt = (hop.ipAddresses || []).some((ip) => ip.internal);
+                const collectHost = (str, subOnly) => {
+                    if (!str) return;
+                    const cleaned = str.replace(/\[[^\]]*\]/g, " ").replace(/<[^>]*>/g, " ");
+                    const matches = cleaned.match(/\b[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+\b/g) || [];
+                    matches.forEach((m) => {
+                        const h = m.toLowerCase();
+                        if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(h) || isPub(h)) return;
+                        if (subOnly) {
+                            for (const rd of recipientDomains) {
+                                if (!isPub(rd) && h.endsWith("." + rd)) internalHosts.add(h);
+                            }
+                        } else if (!recipientDomains.has(h)) {
+                            internalHosts.add(h);
+                        }
+                    });
+                };
+                if (hasInt) { collectHost(hop.fromHost, false); collectHost(hop.byHost, false); }
+                if (idx === hops.length - 1) collectHost(hop.byHost, false);
+                collectHost(hop.fromHost, true);
+                collectHost(hop.byHost, true);
+            });
+        }
+
+        // Also scan raw text headers directly (works even before ANALYZE is clicked)
+        const lines = rawText.split(/\r?\n/);
+        let curHdr = "";
+        for (const ln of lines) {
+            if (!ln.trim()) break;
+            if (/^[ \t]/.test(ln)) {
+                if (["delivered-to", "to", "cc", "bcc", "x-original-to", "envelope-to"].includes(curHdr)) {
+                    (ln.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || []).forEach(addEmail);
+                } else if (curHdr === "received") {
+                    const fm = ln.match(/\bfor\s+<?([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})>?/i);
+                    if (fm) addEmail(fm[1]);
+                }
+            } else {
+                const m = ln.match(/^([A-Za-z0-9-]+):(.*)$/);
+                if (m) {
+                    curHdr = m[1].toLowerCase();
+                    if (["delivered-to", "to", "cc", "bcc", "x-original-to", "envelope-to"].includes(curHdr)) {
+                        (m[2].match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || []).forEach(addEmail);
+                    } else if (curHdr === "received") {
+                        const fm = m[2].match(/\bfor\s+<?([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})>?/i);
+                        if (fm) addEmail(fm[1]);
+                    } else if (curHdr === "authentication-results") {
+                        const semi = m[2].indexOf(";");
+                        const serv = (semi > 0 ? m[2].slice(0, semi) : m[2]).trim().toLowerCase();
+                        if (serv && serv.includes(".") && !isPub(serv) && !recipientDomains.has(serv)) internalHosts.add(serv);
+                    }
+                } else {
+                    curHdr = "";
+                }
+            }
+        }
+        // Any subdomain of recipientDomains appearing in headers
+        for (const rd of recipientDomains) {
+            if (isPub(rd)) continue;
+            const esc = rd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const subRe = new RegExp("\\b([A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\." + esc + ")\\b", "gi");
+            let sm;
+            while ((sm = subRe.exec(rawText)) !== null) internalHosts.add(sm[1].toLowerCase());
+        }
+
+        const replaceCore = (s) => {
+            if (!s) return s;
+            let o = s
+                .replace(/(\bfor\s*<)\s*[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\s*(>)/gi, "$1[REDACTED_RECIPIENT@domain.tld]$2")
+                .replace(/(\bfor\s+)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gi, "$1[REDACTED_RECIPIENT@domain.tld]");
+            Array.from(recipientEmails).sort((a, b) => b.length - a.length).forEach((em) => {
+                const esc = em.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                o = o.replace(new RegExp("(?<![A-Za-z0-9._%+-])" + esc + "(?![A-Za-z0-9._%+-])", "gi"), "[REDACTED_RECIPIENT@domain.tld]");
+            });
+            o = o.replace(/(?<![0-9A-Za-z._/-])((?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})(?![0-9A-Za-z._-])/g,
+                (m) => isPrivateIpv4Client(m) ? "[INTERNAL_IP]" : m);
+            Array.from(internalHosts).sort((a, b) => b.length - a.length).forEach((h) => {
+                const esc = h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                o = o.replace(new RegExp("(?<![A-Za-z0-9_@-])" + esc + "(?![A-Za-z0-9_-])", "gi"), "[INTERNAL_HOST]");
+            });
+            o = o.replace(/(?<![A-Za-z0-9_@-])(?:[A-Za-z0-9-]+\.)+(?:local|internal|lan|corp|intranet)(?![A-Za-z0-9_-])/gi, "[INTERNAL_HOST]");
+            return o;
+        };
+
+        // Line-aware pass for header block so Delivered-To/To/Cc emails are always masked
+        let inHeaders = true;
+        let hdrName = "";
+        return lines.map((ln) => {
+            if (inHeaders && ln === "") { inHeaders = false; return ln; }
+            if (!inHeaders) return replaceCore(ln);
+            if (/^[ \t]/.test(ln)) {
+                if (["delivered-to", "to", "cc", "bcc", "x-original-to", "envelope-to"].includes(hdrName)) {
+                    return replaceCore(ln.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[REDACTED_RECIPIENT@domain.tld]"));
+                }
+                return replaceCore(ln);
+            }
+            const hm = ln.match(/^([A-Za-z0-9-]+):(.*)$/);
+            if (hm) {
+                hdrName = hm[1].toLowerCase();
+                if (["delivered-to", "to", "cc", "bcc", "x-original-to", "envelope-to"].includes(hdrName)) {
+                    return hm[1] + ":" + replaceCore(hm[2].replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[REDACTED_RECIPIENT@domain.tld]"));
+                }
+                return hm[1] + ":" + replaceCore(hm[2]);
+            }
+            return replaceCore(ln);
+        }).join("\n");
+    }
+
+    async function fetchRedactedFromBackend(unredacted) {
+        const res = await fetch("/api/redact", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(unredacted)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+        return data;
+    }
+
+    async function syncPiiState() {
+        dom.redactPiiToggleBtn.textContent = state.redactPii ? "[ REDACT PII: ON ]" : "[ REDACT PII: OFF ]";
+        dom.redactPiiToggleBtn.className = "pii-toggle " + (state.redactPii ? "on" : "off");
+        setBusy(false);
+
+        if (state.redactPii) {
+            dom.rawHeadersInput.readOnly = true;
+            dom.rawHeadersInput.value = redactRawTextClient(state.unredactedRawInput, state.unredactedAnalysis);
+        } else {
+            dom.rawHeadersInput.readOnly = false;
+            dom.rawHeadersInput.value = state.unredactedRawInput;
+        }
+        updateInputLineCount();
+
+        if (state.unredactedAnalysis) {
+            const savedExportIdx = state.activeExportIndex;
+            const exportWasOpen = !dom.exportPreviewSection.hidden;
+            if (state.redactPii) {
+                if (!state.redactedAnalysis || state.redactedAnalysis.sha256 !== state.unredactedAnalysis.sha256) {
+                    state.redactedAnalysis = await fetchRedactedFromBackend(state.unredactedAnalysis);
+                }
+                renderAnalysis(state.redactedAnalysis);
+            } else {
+                renderAnalysis(state.unredactedAnalysis);
+            }
+            if (exportWasOpen && savedExportIdx >= 0) {
+                const btns = dom.exportCardsGrid.querySelectorAll(".export-card .actions button:first-child");
+                if (btns[savedExportIdx]) btns[savedExportIdx].click();
+            }
+        }
+
+        if (state.selectedCase) {
+            renderCaseDetail(state.selectedCase);
+        }
+        showToast(state.redactPii ? "PII REDACTION: ON" : "PII REDACTION: OFF");
+    }
+
+    function updateInputLineCount() {
+        const text = dom.rawHeadersInput.value || "";
+        const lines = text ? text.split(/\r?\n/).length : 0;
+        dom.leftLineCount.textContent = lines + " LINES";
+    }
+
+    function setLeftMode(mode) {
+        if (mode === "highlight" && state.currentAnalysis) {
+            dom.rawHeadersInput.hidden = true;
+            dom.rawViewer.hidden = false;
+            dom.modeEditorBtn.classList.remove("active");
+            dom.modeHighlightBtn.classList.add("active");
+        } else {
+            dom.rawHeadersInput.hidden = false;
+            dom.rawViewer.hidden = true;
+            dom.modeEditorBtn.classList.add("active");
+            dom.modeHighlightBtn.classList.remove("active");
+        }
+    }
+
+    function highlightRawLines(lineNums, hlClass) {
+        clearRawHighlights();
+        if (state.leftPaneCollapsed || !Array.isArray(lineNums) || !lineNums.length) return;
+        setLeftMode("highlight");
+        let first = null;
+        lineNums.forEach((n) => {
+            const row = dom.rawViewer.querySelector('[data-line="' + n + '"]');
+            if (row) {
+                row.classList.add(hlClass || "hl");
+                if (!first) first = row;
+            }
+        });
+        if (first) first.scrollIntoView({ block: "nearest" });
+    }
+
+    function clearRawHighlights() {
+        dom.rawViewer.querySelectorAll(".hl, .hl-crit").forEach((n) => n.classList.remove("hl", "hl-crit"));
+    }
+
+    // ---------- Tab switching ----------
+    function activateTab(tabName) {
+        state.activeTab = tabName;
+        document.querySelectorAll(".tab-btn").forEach((btn) => {
+            const active = btn.dataset.tab === tabName;
+            btn.classList.toggle("active", active);
+            btn.setAttribute("aria-selected", active ? "true" : "false");
+        });
+
+        const isCases = tabName === "cases";
+        const hasAnalysis = Boolean(state.currentAnalysis);
+        dom.emptyState.hidden = isCases || hasAnalysis;
+        dom.resultsSection.hidden = isCases || !hasAnalysis;
+
+        document.querySelectorAll(".tab-panel").forEach((panel) => {
+            panel.hidden = panel.id !== ("panel-" + tabName);
+        });
+
+        if (isCases) {
+            loadCases();
+        }
+    }
+
+    // ---------- Raw Header Viewer ----------
+    function renderRawHeaderViewer(lines) {
+        clearNode(dom.rawViewer);
+        const list = Array.isArray(lines) ? lines : [];
+        list.forEach((line, idx) => {
+            const row = el("div", "raw-line");
+            row.dataset.line = String(idx + 1);
+            row.appendChild(el("span", "ln", String(idx + 1)));
+            const code = el("span", "lc");
+            appendHighlightedTokens(code, line);
+            row.appendChild(code);
+            dom.rawViewer.appendChild(row);
+        });
+        dom.leftLineCount.textContent = list.length + " LINES";
+    }
+
+    function appendHighlightedTokens(container, line) {
+        const colonIdx = line.indexOf(":");
+        let rest = line;
+        if (colonIdx > 0 && !/^\s/.test(line)) {
+            const name = line.slice(0, colonIdx + 1);
+            if (/^[A-Za-z0-9-]+:$/.test(name)) {
+                container.appendChild(el("span", "tok-name", name));
+                rest = line.slice(colonIdx + 1);
+            }
+        }
+        const tokenRe = /(\[(?:REDACTED_RECIPIENT@domain\.tld|INTERNAL_IP|INTERNAL_HOST)\]|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:spf|dkim|dmarc)=(?:fail|softfail|temperror|permerror|pass)\b|@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/gi;
+        let lastIndex = 0;
+        let m;
+        while ((m = tokenRe.exec(rest)) !== null) {
+            if (m.index > lastIndex) {
+                container.appendChild(document.createTextNode(rest.slice(lastIndex, m.index)));
+            }
+            const tok = m[0];
+            if (tok.startsWith("[")) {
+                container.appendChild(el("span", "tok-dom", tok));
+            } else if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(tok)) {
+                container.appendChild(el("span", "tok-ip", tok));
+            } else if (tok.startsWith("@")) {
+                container.appendChild(el("span", "tok-dom", tok));
+            } else if (/=pass$/i.test(tok)) {
+                container.appendChild(el("span", "tok-pass", tok));
+            } else {
+                container.appendChild(el("span", "tok-fail", tok));
+            }
+            lastIndex = tokenRe.lastIndex;
+        }
+        if (lastIndex < rest.length) {
+            container.appendChild(document.createTextNode(rest.slice(lastIndex)));
+        }
+    }
+
+    // ---------- API Calls ----------
+    async function uploadSingleFile(file) {
+        hideError();
+        setBusy(true, "ANALYZING " + file.name + "...");
+        dom.selectedFileLabel.textContent = file.name;
+        try {
+            const fd = new FormData();
+            fd.append("file", file);
+            fd.append("airGapped", String(state.airGapped));
+            const res = await fetch("/api/analyze/file", { method: "POST", body: fd });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+            state.batchResult = null;
+            state.unredactedAnalysis = data;
+            state.redactedAnalysis = null;
+            dom.tabBtnCampaign.hidden = true;
+            if (state.redactPii) {
+                state.redactedAnalysis = await fetchRedactedFromBackend(data);
+                dom.rawHeadersInput.value = redactRawTextClient(state.unredactedRawInput, data);
+                renderAnalysis(state.redactedAnalysis);
+            } else {
+                renderAnalysis(data);
+            }
+            await loadCases(data.caseId);
+        } catch (err) {
+            showError(err.message);
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    async function uploadBatchFiles(fileList) {
+        hideError();
+        setBusy(true, "CORRELATING " + fileList.length + " ARTIFACTS...");
+        dom.selectedFileLabel.textContent = fileList.length + " files selected";
+        try {
+            const fd = new FormData();
+            for (const f of fileList) fd.append("files", f);
+            fd.append("airGapped", String(state.airGapped));
+            fd.append("redactPii", String(state.redactPii));
+            const res = await fetch("/api/analyze/batch", { method: "POST", body: fd });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+            state.batchResult = data;
+            dom.tabBtnCampaign.hidden = false;
+            dom.tabCountCampaign.textContent = String(data.totalFiles);
+            renderCampaignTab(data);
+            if (data.results && data.results.length) {
+                state.unredactedAnalysis = state.redactPii ? null : data.results[0];
+                state.redactedAnalysis = state.redactPii ? data.results[0] : null;
+                renderAnalysis(data.results[0]);
+                await loadCases(data.results[0].caseId);
+            }
+            activateTab("campaign");
+        } catch (err) {
+            showError(err.message);
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    async function analyzeRawHeaders(rawHeaders, sourceName) {
+        hideError();
+        const effectiveRaw = state.redactPii ? state.unredactedRawInput : rawHeaders;
+        if (!effectiveRaw || !effectiveRaw.trim()) {
+            showError("Paste raw email headers or .eml content first.");
+            return;
+        }
+        state.unredactedRawInput = effectiveRaw;
+        setBusy(true, "ANALYZING RAW INPUT...");
+        try {
+            const res = await fetch("/api/analyze/raw", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    rawHeaders: effectiveRaw,
+                    sourceName: sourceName || "raw-headers.eml",
+                    airGapped: state.airGapped
+                })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+            state.batchResult = null;
+            state.unredactedAnalysis = data;
+            state.redactedAnalysis = null;
+            dom.tabBtnCampaign.hidden = true;
+            if (state.redactPii) {
+                state.redactedAnalysis = await fetchRedactedFromBackend(data);
+                dom.rawHeadersInput.value = redactRawTextClient(state.unredactedRawInput, data);
+                renderAnalysis(state.redactedAnalysis);
+            } else {
+                renderAnalysis(data);
+            }
+            await loadCases(data.caseId);
+        } catch (err) {
+            showError(err.message);
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    // ---------- Render Master Analysis ----------
+    function renderAnalysis(r) {
+        state.currentAnalysis = r;
+        const ra = r.riskAssessment || {};
+
+        dom.topArtifactName.textContent = r.sourceName || "artifact.eml";
+        dom.topCaseId.textContent = r.caseId || "";
+        dom.topCaseId.dataset.copy = r.caseId || "";
+        dom.topCaseId.hidden = !r.caseId;
+
+        const shortSha = r.sha256 ? r.sha256.slice(0, 12) + "..." : "";
+        dom.topSha256.textContent = "SHA256:" + shortSha;
+        dom.topSha256.dataset.copy = r.sha256 || "";
+        dom.topSha256.hidden = !r.sha256;
+
+        dom.topRiskBadge.textContent = r.riskScore + "/100 " + (r.riskLevel || "");
+        dom.topRiskBadge.className = "badge " + sevClass(r.riskLevel);
+        dom.topConfBadge.textContent = (ra.confidence || "--") + " " + (ra.confidenceScore ?? "") + "%";
+        dom.topConfBadge.className = "badge sev-INFO";
+        dom.topHopCount.textContent = String((r.receivedHops || []).length);
+        dom.topProcTime.textContent = (r.processingTimeMs || 0) + " ms";
+
+        dom.jumpExportBtn.disabled = false;
+        dom.resetViewBtn.disabled = false;
+        dom.modeHighlightBtn.disabled = false;
+
+        renderRawHeaderViewer(r.rawHeaderLines || []);
+        setLeftMode("highlight");
+
+        const findingsCount = (r.findings || []).length;
+        dom.tabCountOverview.textContent = String(findingsCount);
+        dom.tabCountOverview.classList.toggle("alert", r.riskScore >= 50);
+        dom.tabCountRouting.textContent = String((r.receivedHops || []).length);
+        dom.tabCountDns.textContent = r.airGapped ? "AIR" : (r.authenticationResults?.dmarc?.status || "--").toUpperCase();
+        dom.tabCountMime.textContent = String((r.htmlFindings || []).length + (r.trackingPixels || []).length);
+        dom.tabCountLinks.textContent = String((r.extractedLinks || []).length + (r.attachments || []).length + (r.qrCodeFindings || []).length);
+        dom.tabCountTimeline.textContent = String((r.timeline || []).length);
+        dom.tabCountGraph.textContent = String((r.iocGraph?.nodes || []).length);
+
+        renderOverviewTab(r);
+        renderRoutingTab(r);
+        renderDnsAuthTab(r);
+        renderMimeHtmlTab(r);
+        renderLinksAttachmentsTab(r);
+        renderTimelineTab(r);
+        renderIocGraph(r);
+        renderExportTab(r);
+
+        if (state.activeTab === "cases") {
+            dom.emptyState.hidden = true;
+            dom.resultsSection.hidden = true;
+        } else {
+            dom.emptyState.hidden = true;
+            dom.resultsSection.hidden = false;
+            activateTab(state.activeTab);
+        }
+    }
+
+    // ---------- TAB 1: OVERVIEW ----------
+    function renderOverviewTab(r) {
+        const ra = r.riskAssessment || {};
+        dom.intelStatusMeta.textContent = (r.airGapped ? "AIR-GAPPED" : "ONLINE")
+            + " · VT:" + (r.vtEnabled ? "ON" : "OFF")
+            + " · ABUSEIPDB:" + (r.abuseIpDbEnabled ? "ON" : "OFF");
+
+        dom.riskBigNum.textContent = String(r.riskScore ?? 0);
+        dom.riskBigNum.style.color = riskColor(r.riskScore ?? 0);
+        dom.riskScaleText.textContent = (r.riskScore ?? 0) + " / 100 · " + (r.riskLevel || "LOW");
+        dom.riskBarFill.style.width = Math.min(100, Math.max(0, r.riskScore ?? 0)) + "%";
+        dom.riskBarFill.style.background = riskColor(r.riskScore ?? 0);
+        dom.confidenceLine.textContent = "CONFIDENCE: " + (ra.confidence || "--") + " (" + (ra.confidenceScore ?? 0) + "%)";
+
+        clearNode(dom.verdictBadgesRow);
+        dom.verdictBadgesRow.appendChild(el("span", "badge " + sevClass(ra.automatedVerdict), "AUTO VERDICT: " + (ra.automatedVerdict || "N/A")));
+        const auth = r.authenticationResults || {};
+        ["spf", "dkim", "dmarc"].forEach((k) => {
+            const p = auth[k];
+            if (p) dom.verdictBadgesRow.appendChild(el("span", "badge " + statusClass(p.status), k.toUpperCase() + ":" + (p.status || "?").toUpperCase()));
+        });
+        if (r.hasDomainMismatch) dom.verdictBadgesRow.appendChild(el("span", "badge sev-HIGH", "DOMAIN MISMATCH"));
+        if (r.fakeReplyThread) dom.verdictBadgesRow.appendChild(el("span", "badge sev-HIGH", "FAKE REPLY THREAD"));
+        if (r.multipartMismatch) dom.verdictBadgesRow.appendChild(el("span", "badge sev-HIGH", "MULTIPART MISMATCH"));
+        if (r.piiRedacted) dom.verdictBadgesRow.appendChild(el("span", "badge st-ok", "PII REDACTED"));
+
+        dom.socVerdictText.textContent = ra.executiveSummary || r.socVerdict || "";
+        dom.confidenceRationaleText.textContent = ra.confidenceRationale ? ("Evidence confidence basis: " + ra.confidenceRationale) : "";
+
+        clearNode(dom.mitreContainer);
+        (r.mitreTechniques || []).forEach((mt) => {
+            const chip = safeHttpsLink(mt.url, "mitre-chip", "");
+            chip.title = mt.tactic + " — " + mt.description;
+            chip.appendChild(el("span", "mono", "[" + mt.id + "]"));
+            chip.appendChild(el("span", "", mt.name));
+            dom.mitreContainer.appendChild(chip);
+        });
+
+        // 6-Category bars
+        clearNode(dom.categoryBarsContainer);
+        const catScores = ra.categoryScores || r.categoryScores || {};
+        Object.entries(catScores).forEach(([cat, val]) => {
+            const row = el("div", "cat-row");
+            row.appendChild(el("div", "cat-name", cat.toUpperCase()));
+            const track = el("div", "cat-track");
+            const fill = el("div", "cat-fill");
+            const num = Math.min(100, Math.max(0, Number(val) || 0));
+            fill.style.width = num + "%";
+            fill.style.background = riskColor(num);
+            track.appendChild(fill);
+            row.appendChild(track);
+            row.appendChild(el("div", "cat-val", String(num)));
+            dom.categoryBarsContainer.appendChild(row);
+        });
+
+        // Correlations
+        const corrs = r.correlations || [];
+        dom.correlationCountMeta.textContent = corrs.length + " CLUSTERS";
+        clearNode(dom.correlationsContainer);
+        if (!corrs.length) {
+            dom.correlationsContainer.appendChild(el("div", "empty", "No multi-category correlation clusters triggered."));
+        } else {
+            corrs.forEach((c) => {
+                const box = el("div", "corr");
+                const head = el("div", "corr-title");
+                head.appendChild(el("span", "badge " + sevClass(c.severity), c.severity));
+                head.appendChild(el("span", "mono", c.correlationId));
+                head.appendChild(el("span", "", c.patternName));
+                box.appendChild(head);
+                box.appendChild(el("div", "muted", c.analystExplanation));
+                box.appendChild(el("div", "note-line mono", "Signals: " + (c.findingIds || []).join(", ") + " | " + (c.confidenceNote || "")));
+                dom.correlationsContainer.appendChild(box);
+            });
+        }
+
+        // Standardized Findings
+        const findings = r.findings || [];
+        dom.findingsCountMeta.textContent = findings.length + " FINDINGS";
+        clearNode(dom.findingsContainer);
+        if (!findings.length) {
+            dom.findingsContainer.appendChild(el("div", "empty", "No forensic anomalies detected."));
+        } else {
+            findings.forEach((f, idx) => {
+                const wrap = el("div", "finding" + (idx < 3 ? " open" : ""));
+                const head = el("div", "finding-head");
+                head.appendChild(el("span", "badge " + sevClass(f.severity), f.severity));
+                head.appendChild(el("span", "finding-id", f.id));
+                head.appendChild(el("span", "finding-title", f.title));
+                head.appendChild(el("span", "mono dim", f.category + " · w=" + f.baseWeight));
+                head.addEventListener("click", () => wrap.classList.toggle("open"));
+                if (Array.isArray(f.matchedLines) && f.matchedLines.length) {
+                    const hlCls = f.severity === "CRITICAL" ? "hl-crit" : "hl";
+                    head.addEventListener("mouseenter", () => highlightRawLines(f.matchedLines, hlCls));
+                    head.addEventListener("mouseleave", clearRawHighlights);
+                }
+                wrap.appendChild(head);
+
+                const body = el("div", "finding-body");
+                body.appendChild(el("div", "", f.description));
+                if (f.evidence && Object.keys(f.evidence).length) {
+                    const dl = el("dl");
+                    Object.entries(f.evidence).forEach(([k, v]) => {
+                        dl.appendChild(el("dt", "", k));
+                        const dd = el("dd");
+                        dd.appendChild(copyableSpan(String(v)));
+                        dl.appendChild(dd);
+                    });
+                    body.appendChild(dl);
+                }
+                if (f.recommendation) {
+                    body.appendChild(el("div", "reco", "ACTION: " + f.recommendation));
+                }
+                body.appendChild(el("div", "note-line mono", "Source: " + (f.source || "Engine") + " · Confidence: " + (f.confidence || "MEDIUM")));
+                wrap.appendChild(body);
+                dom.findingsContainer.appendChild(wrap);
+            });
+        }
+
+        // Score breakdown table
+        const bd = ra.scoreBreakdown || [];
+        dom.breakdownCountMeta.textContent = bd.length + " ENTRIES";
+        clearNode(dom.scoreBreakdownBody);
+        if (!bd.length) {
+            const tr = el("tr");
+            const td = el("td", "empty", "No positive risk contributions.");
+            td.colSpan = 6;
+            tr.appendChild(td);
+            dom.scoreBreakdownBody.appendChild(tr);
+        } else {
+            bd.forEach((b) => {
+                const tr = el("tr");
+                tr.appendChild(el("td", "mono", b.findingId));
+                tr.appendChild(el("td", "mono", b.category));
+                tr.appendChild(el("td", "", b.title));
+                tr.appendChild(el("td", "mono", String(b.rawWeight)));
+                tr.appendChild(el("td", "mono", "+" + b.appliedWeight));
+                tr.appendChild(el("td", "dim", b.adjustmentNote));
+                dom.scoreBreakdownBody.appendChild(tr);
+            });
+        }
+
+        // Message envelope
+        dom.envelopeTimestamp.textContent = r.analyzedAt || "";
+        clearNode(dom.envelopeTableBody);
+        const rows = [
+            ["CASE ID", r.caseId, true],
+            ["SUBJECT", r.subject || "—", false],
+            ["FROM", formatAddress(r.from), true],
+            ["RETURN-PATH", formatAddress(r.returnPath), true],
+            ["REPLY-TO", formatAddress(r.replyTo), true],
+            ["TO", r.to || "—", false],
+            ["DATE", r.date || "—", false],
+            ["MESSAGE-ID", r.messageId || "—", true],
+            ["X-MAILER", r.xMailer || "—", false],
+            ["SHA-256", r.sha256 || "—", true]
+        ];
+        rows.forEach(([k, v, mono]) => {
+            const tr = el("tr");
+            tr.appendChild(el("th", "", k));
+            const td = el("td", mono ? "mono" : "");
+            if (mono && v && v !== "—") td.appendChild(copyableSpan(v));
+            else td.textContent = v;
+            tr.appendChild(td);
+            dom.envelopeTableBody.appendChild(tr);
+        });
+        if (r.domainWarnings && r.domainWarnings.length) {
+            const tr = el("tr");
+            tr.appendChild(el("th", "", "MISMATCHES"));
+            const td = el("td");
+            r.domainWarnings.forEach((w) => {
+                const line = el("div", "verdict-row");
+                line.style.marginBottom = "4px";
+                line.appendChild(el("span", "badge " + sevClass(w.severity), w.severity));
+                line.appendChild(el("span", "mono", w.comparedFields + ": " + w.message));
+                td.appendChild(line);
+            });
+            tr.appendChild(td);
+            dom.envelopeTableBody.appendChild(tr);
+        }
+    }
+
+    function formatAddress(addr) {
+        if (!addr || !addr.present) return "—";
+        const dn = addr.displayName ? '"' + addr.displayName + '" ' : "";
+        return dn + "<" + (addr.email || "unknown") + "> [" + (addr.domain || "?") + "]";
+    }
+
+    // ---------- TAB 2: ROUTING & IP GEO ----------
+    function renderRoutingTab(r) {
+        const hops = r.receivedHops || [];
+        dom.routingChainMeta.textContent = hops.length + " HOPS";
+        dom.routingHopCount.textContent = hops.length + " HOPS";
+
+        clearNode(dom.hopChainContainer);
+        if (!hops.length) {
+            dom.hopChainContainer.appendChild(el("div", "empty", "No Received headers extracted."));
+        } else {
+            hops.forEach((hop, idx) => {
+                const ips = hop.enrichedIps || [];
+                const bad = hop.clockSkewDetected || ips.some((ip) =>
+                    ip.spamhaus?.listed || (ip.virusTotal?.malicious > 0) || (ip.abuseIpDb?.abuseConfidenceScore >= 50)
+                );
+                const internalOnly = ips.length > 0 && ips.every((ip) => ip.internal);
+                const node = el("div", "hop-node" + (bad ? " bad" : (internalOnly ? " internal" : "")));
+                node.appendChild(el("div", "hn-idx", "HOP #" + hop.hopNumber + (internalOnly ? " · INTERNAL" : "")));
+                node.appendChild(el("div", "hn-host", hop.byHost || hop.fromHost || "unknown relay"));
+                if (ips.length) {
+                    const ipRow = el("div", "hn-ip");
+                    ipRow.appendChild(copyableSpan(ips[0].ip));
+                    node.appendChild(ipRow);
+                    if (ips[0].country && ips[0].country !== "N/A") {
+                        node.appendChild(el("div", "mono dim", ips[0].countryCode + " · " + (ips[0].asn || "")));
+                    }
+                } else {
+                    node.appendChild(el("div", "mono dim", "NO IP"));
+                }
+                dom.hopChainContainer.appendChild(node);
+
+                if (idx < hops.length - 1) {
+                    const nextHop = hops[idx + 1];
+                    const arrow = el("div", "hop-arrow" + (nextHop.clockSkewDetected ? " skew" : ""));
+                    const d = nextHop.delaySeconds;
+                    arrow.appendChild(el("span", "", d !== null && d !== undefined ? ((d >= 0 ? "+" : "") + d + "s") : "→"));
+                    arrow.appendChild(el("div", "line"));
+                    if (nextHop.clockSkewDetected) arrow.appendChild(el("span", "", "SKEW"));
+                    dom.hopChainContainer.appendChild(arrow);
+                }
+            });
+        }
+
+        // Ordered IPs
+        const orderedIps = r.orderedIpAddresses || [];
+        dom.routingIpCount.textContent = orderedIps.length + " IPS";
+        clearNode(dom.ipChainStrip);
+        if (!orderedIps.length) {
+            dom.ipChainStrip.textContent = "No IP addresses extracted from Received headers.";
+        } else {
+            orderedIps.forEach((ip, idx) => {
+                if (idx > 0) dom.ipChainStrip.appendChild(el("span", "dim", "  →  "));
+                const badge = el("span", "badge " + (ip.internal ? "st-na" : "sev-INFO"));
+                badge.appendChild(copyableSpan(ip.ip));
+                badge.appendChild(el("span", "dim", ip.internal ? " INT" : " EXT"));
+                dom.ipChainStrip.appendChild(badge);
+            });
+        }
+
+        // Received Hops table
+        clearNode(dom.receivedTableBody);
+        if (!hops.length) {
+            const tr = el("tr");
+            const td = el("td", "empty", "No Received routing hops found.");
+            td.colSpan = 8;
+            tr.appendChild(td);
+            dom.receivedTableBody.appendChild(tr);
+            return;
+        }
+        hops.forEach((hop) => {
+            const tr = el("tr");
+            if (hop.startLine > 0) {
+                tr.addEventListener("mouseenter", () => {
+                    const lines = [];
+                    for (let l = hop.startLine; l <= hop.endLine; l++) lines.push(l);
+                    highlightRawLines(lines, hop.clockSkewDetected ? "hl-crit" : "hl");
+                });
+                tr.addEventListener("mouseleave", clearRawHighlights);
+            }
+
+            tr.appendChild(el("td", "mono", "#" + hop.hopNumber));
+
+            const ips = hop.enrichedIps || [];
+            const primary = ips[0];
+
+            const ipTd = el("td", "mono");
+            if (!ips.length) ipTd.textContent = "—";
+            else ips.forEach((ip) => {
+                const div = el("div");
+                div.appendChild(copyableSpan(ip.ip));
+                if (ip.internal) div.appendChild(el("span", "dim", " (INT)"));
+                ipTd.appendChild(div);
+            });
+            tr.appendChild(ipTd);
+
+            const intelTd = el("td");
+            if (!primary) {
+                intelTd.textContent = "—";
+            } else {
+                appendIntelBadges(intelTd, primary);
+            }
+            tr.appendChild(intelTd);
+
+            tr.appendChild(el("td", "mono wrap", primary ? (primary.ptrRecord || "—") : "—"));
+            tr.appendChild(el("td", "mono", primary ? [primary.countryCode, primary.country, primary.city].filter((x) => x && x !== "N/A" && x !== "--").join(" · ") || primary.country : "—"));
+            tr.appendChild(el("td", "mono wrap", primary ? [primary.asn, primary.isp].filter((x) => x && x !== "N/A").join(" ") || "N/A" : "—"));
+
+            const srvTd = el("td");
+            srvTd.appendChild(el("div", "mono", (hop.fromHost || "—") + " → " + (hop.byHost || "—")));
+            srvTd.appendChild(el("div", "raw-snippet", hop.rawHeader));
+            tr.appendChild(srvTd);
+
+            const tsTd = el("td", "mono");
+            tsTd.appendChild(el("div", "", hop.timestamp || "—"));
+            if (hop.delaySeconds !== null && hop.delaySeconds !== undefined) {
+                const cls = hop.clockSkewDetected ? "badge sev-CRITICAL" : "badge st-na";
+                const lbl = (hop.delaySeconds >= 0 ? "+" : "") + hop.delaySeconds + "s" + (hop.clockSkewDetected ? " SKEW" : "");
+                tsTd.appendChild(el("span", cls, lbl));
+            }
+            tr.appendChild(tsTd);
+
+            dom.receivedTableBody.appendChild(tr);
+        });
+    }
+
+    function appendIntelBadges(td, ip) {
+        if (ip.internal) {
+            td.appendChild(el("span", "badge st-na", "PRIVATE / INTERNAL"));
+            return;
+        }
+        const sh = ip.spamhaus;
+        if (sh) {
+            const st = sh.lookupStatus || (sh.listed ? "MALICIOUS" : "NOT_APPLICABLE");
+            const b = el("span", "badge " + statusClass(st), "ZEN:" + st);
+            b.title = sh.description || "";
+            td.appendChild(b);
+            td.appendChild(document.createTextNode(" "));
+        }
+        const vt = ip.virusTotal;
+        if (vt) {
+            const st = vt.lookupStatus || "DISABLED";
+            const txt = vt.queried && vt.found ? ("VT:" + vt.malicious + "/" + vt.totalEngines) : ("VT:" + st);
+            const b = vt.reportUrl ? safeHttpsLink(vt.reportUrl, "badge " + statusClass(st), txt) : el("span", "badge " + statusClass(st), txt);
+            b.title = vt.error || "";
+            td.appendChild(b);
+            td.appendChild(document.createTextNode(" "));
+        }
+        const ab = ip.abuseIpDb;
+        if (ab) {
+            const st = ab.lookupStatus || "DISABLED";
+            const txt = ab.queried ? ("ABUSE:" + ab.abuseConfidenceScore + "%" + (ab.isTor ? " TOR" : "")) : ("ABUSE:" + st);
+            const b = ab.reportUrl ? safeHttpsLink(ab.reportUrl, "badge " + statusClass(st), txt) : el("span", "badge " + statusClass(st), txt);
+            b.title = ab.error || "";
+            td.appendChild(b);
+        }
+    }
+
+    // ---------- TAB 3: DNS & AUTH ----------
+    function renderDnsAuthTab(r) {
+        const auth = r.authenticationResults || {};
+        clearNode(dom.authHeaderGrid);
+        ["spf", "dkim", "dmarc"].forEach((k) => {
+            const p = auth[k] || { protocol: k.toUpperCase(), status: "none", details: "Not found" };
+            const card = el("div", "auth-card");
+            const head = el("div", "auth-card-head");
+            head.appendChild(el("span", "auth-proto", p.protocol || k.toUpperCase()));
+            head.appendChild(el("span", "badge " + statusClass(p.status), (p.status || "NONE").toUpperCase()));
+            card.appendChild(head);
+            card.appendChild(el("div", "muted", p.details || "No detail"));
+            if (p.sourceHeader) card.appendChild(el("div", "record", p.sourceHeader));
+            dom.authHeaderGrid.appendChild(card);
+        });
+
+        // Cryptographic DKIM
+        const dkimList = r.dkimVerifications || [];
+        dom.dkimCryptoMeta.textContent = dkimList.length + " SIGNATURES";
+        clearNode(dom.dkimCryptoContainer);
+        if (!dkimList.length) {
+            dom.dkimCryptoContainer.appendChild(el("div", "empty", "No DKIM-Signature header present."));
+        } else {
+            const tbl = el("table", "soc");
+            tbl.innerHTML = "<thead><tr><th>DOMAIN / SELECTOR</th><th>STATUS</th><th>BODY HASH</th><th>RSA SIG</th><th>DETAIL</th></tr></thead>";
+            const tb = el("tbody");
+            dkimList.forEach((d) => {
+                const tr = el("tr");
+                tr.appendChild(el("td", "mono", (d.domain || "?") + " / " + (d.selector || "?")));
+                tr.appendChild(el("td", "", "")).appendChild(el("span", "badge " + statusClass(d.status), d.status || "UNKNOWN"));
+                tr.appendChild(el("td", "mono", d.bodyHashVerified ? "VERIFIED" : "FAIL"));
+                tr.appendChild(el("td", "mono", d.signatureVerified ? "VERIFIED" : (d.dnsKeyFound ? "FAIL" : "NO KEY")));
+                const det = el("td");
+                det.appendChild(el("div", "", d.detail || ""));
+                if (d.limitationNote) det.appendChild(el("div", "dim", d.limitationNote));
+                tr.appendChild(det);
+                tb.appendChild(tr);
+            });
+            tbl.appendChild(tb);
+            dom.dkimCryptoContainer.appendChild(tbl);
+        }
+
+        // ARC
+        const arc = r.arcValidation || {};
+        dom.arcStatusMeta.textContent = arc.present ? (arc.chainValidationStatus || "PRESENT") : "NOT PRESENT";
+        clearNode(dom.arcContainer);
+        dom.arcContainer.appendChild(el("div", "mono", "Present: " + (arc.present ? "YES (" + arc.instanceCount + " set(s))" : "NO") + " · Status: " + (arc.chainValidationStatus || "N/A")));
+        if (arc.note) dom.arcContainer.appendChild(el("div", "muted", arc.note));
+        if (arc.sealStatuses && arc.sealStatuses.length) {
+            dom.arcContainer.appendChild(el("div", "record", arc.sealStatuses.join("\n")));
+        }
+
+        // RDAP
+        const rdapList = r.rdapChecks || [];
+        clearNode(dom.rdapContainer);
+        if (!rdapList.length) {
+            dom.rdapContainer.appendChild(el("div", "empty", "No domains queried for RDAP."));
+        } else {
+            const tbl = el("table", "soc");
+            tbl.innerHTML = "<thead><tr><th>FIELD</th><th>DOMAIN</th><th>STATUS</th><th>CREATED</th><th>AGE (DAYS)</th><th>REGISTRAR</th></tr></thead>";
+            const tb = el("tbody");
+            rdapList.forEach((rd) => {
+                const tr = el("tr");
+                tr.appendChild(el("td", "mono", rd.sourceField));
+                const domTd = el("td", "mono");
+                domTd.appendChild(copyableSpan(rd.domain || "—"));
+                tr.appendChild(domTd);
+                const stTd = el("td");
+                stTd.appendChild(el("span", "badge " + statusClass(rd.lookupStatus), rd.lookupStatus || "UNKNOWN"));
+                tr.appendChild(stTd);
+                tr.appendChild(el("td", "mono", rd.registrationDate || "—"));
+                const ageTd = el("td", "mono");
+                if (rd.ageDays !== null && rd.ageDays !== undefined) {
+                    ageTd.appendChild(el("span", "badge " + (rd.newlyRegistered ? "sev-CRITICAL" : "st-ok"), rd.ageDays + "d" + (rd.newlyRegistered ? " (<30d)" : "")));
+                } else {
+                    ageTd.textContent = rd.error || "—";
+                }
+                tr.appendChild(ageTd);
+                tr.appendChild(el("td", "", rd.registrar || "—"));
+                tb.appendChild(tr);
+            });
+            tbl.appendChild(tb);
+            dom.rdapContainer.appendChild(tbl);
+        }
+
+        // Live DNS
+        const dns = r.liveDns || {};
+        dom.dnsTargetDomain.textContent = "DOMAIN: " + (dns.targetDomain || "--");
+        clearNode(dom.liveDnsContainer);
+        if (dns.airGapped) {
+            dom.liveDnsContainer.appendChild(el("div", "empty", "AIR-GAPPED MODE: Live DNS TXT / MX / BIMI / DKIM queries skipped."));
+            return;
+        }
+        const blocks = [
+            ["SPF RECORD", dns.spf?.status, dns.spf?.record || dns.spf?.error || "Not found"],
+            ["DMARC RECORD", dns.dmarc?.status, dns.dmarc?.record || dns.dmarc?.error || "Not found"],
+            ["MX RECORDS", dns.mxFound ? "PASS" : "WARN", (dns.mxRecords && dns.mxRecords.length) ? dns.mxRecords.join(" | ") : "No MX records found"],
+            ["BIMI", dns.bimiFound ? "PASS" : "INFO", dns.bimiRecord || ("No BIMI record at " + (dns.bimiQueryHost || "--"))]
+        ];
+        blocks.forEach(([title, st, rec]) => {
+            const box = el("div", "auth-card");
+            box.style.marginBottom = "8px";
+            const h = el("div", "auth-card-head");
+            h.appendChild(el("span", "sec-title", title));
+            h.appendChild(el("span", "badge " + statusClass(st), st || "INFO"));
+            box.appendChild(h);
+            box.appendChild(el("div", "record", rec));
+            dom.liveDnsContainer.appendChild(box);
+        });
+        (dns.dkimKeys || []).forEach((dk) => {
+            const box = el("div", "auth-card");
+            box.style.marginBottom = "8px";
+            const h = el("div", "auth-card-head");
+            h.appendChild(el("span", "sec-title", "DKIM DNS KEY: " + dk.queryHost));
+            h.appendChild(el("span", "badge " + statusClass(dk.status), dk.status || "INFO"));
+            box.appendChild(h);
+            box.appendChild(el("div", "record", dk.record || dk.error || "Key not published"));
+            dom.liveDnsContainer.appendChild(box);
+        });
+    }
+
+    // ---------- TAB 4: MIME & HTML ----------
+    function renderMimeHtmlTab(r) {
+        const sim = r.multipartSimilarity !== null && r.multipartSimilarity !== undefined
+            ? (r.multipartSimilarity * 100).toFixed(0) + "%"
+            : "N/A";
+        dom.multipartStatusMeta.textContent = "SIMILARITY: " + sim + (r.multipartMismatch ? " · MISMATCH ALERT" : "");
+        clearNode(dom.mimeTreeContainer);
+        if (!r.mimeTree) {
+            dom.mimeTreeContainer.textContent = "Single-part message (no MIME hierarchy).";
+        } else {
+            renderMimeNodeRecursive(dom.mimeTreeContainer, r.mimeTree, "", true);
+        }
+
+        const hf = r.htmlFindings || [];
+        dom.htmlFindingsCount.textContent = hf.length + " FINDINGS";
+        clearNode(dom.htmlFindingsContainer);
+        if (!hf.length) {
+            dom.htmlFindingsContainer.appendChild(el("div", "empty", "No HTML obfuscation or form harvesting tags detected."));
+        } else {
+            hf.forEach((f) => {
+                const row = el("div", "finding open");
+                const head = el("div", "finding-head");
+                head.appendChild(el("span", "badge " + sevClass(f.severity), f.severity));
+                head.appendChild(el("span", "finding-id", f.code));
+                head.appendChild(el("span", "finding-title", f.title));
+                row.appendChild(head);
+                const body = el("div", "finding-body");
+                body.appendChild(el("div", "", f.detail));
+                if (f.snippet) body.appendChild(el("div", "snippet", f.snippet));
+                row.appendChild(body);
+                dom.htmlFindingsContainer.appendChild(row);
+            });
+        }
+
+        const px = r.trackingPixels || [];
+        dom.pixelCountMeta.textContent = px.length + " PIXELS";
+        clearNode(dom.pixelsContainer);
+        if (!px.length) {
+            dom.pixelsContainer.appendChild(el("div", "empty", "No hidden 1x1 tracking pixels detected."));
+        } else {
+            const tbl = el("table", "soc");
+            tbl.innerHTML = "<thead><tr><th>HOST</th><th>REASON</th><th>DEFANGED URL</th><th>SNIPPET</th></tr></thead>";
+            const tb = el("tbody");
+            px.forEach((p) => {
+                const tr = el("tr");
+                tr.appendChild(el("td", "mono", p.targetHost));
+                tr.appendChild(el("td", "", p.reason));
+                tr.appendChild(el("td", "mono wrap", p.defangedUrl));
+                tr.appendChild(el("td", "mono wrap", p.rawTagSnippet));
+                tb.appendChild(tr);
+            });
+            tbl.appendChild(tb);
+            dom.pixelsContainer.appendChild(tbl);
+        }
+
+        renderVisualPreview(r);
+    }
+
+    function renderMimeNodeRecursive(container, node, prefix, isLast) {
+        const line = el("div");
+        line.appendChild(el("span", "branch", prefix + (isLast ? "└── " : "├── ")));
+        line.appendChild(el("span", "ct", "[" + node.partId + "] " + node.contentType));
+        if (node.filename) line.appendChild(el("span", "att", " file=" + node.filename));
+        line.appendChild(el("span", "dim", " (" + formatBytes(node.sizeBytes) + (node.disposition ? ", " + node.disposition : "") + ")"));
+        container.appendChild(line);
+
+        const kids = node.children || [];
+        kids.forEach((c, i) => renderMimeNodeRecursive(container, c, prefix + (isLast ? "    " : "│   "), i === kids.length - 1));
+    }
+
+    function renderVisualPreview(r) {
+        const html = r.htmlBodyPreview;
+        if (!html || !html.trim()) {
+            dom.previewFrameWrap.hidden = true;
+            dom.noHtmlPreviewMsg.hidden = false;
+            dom.sandboxedPreviewFrame.srcdoc = "";
+            return;
+        }
+        dom.previewFrameWrap.hidden = false;
+        dom.noHtmlPreviewMsg.hidden = true;
+        const extraCss = state.highlightPreviewLinks
+            ? "<style>a{outline:2px solid #ff4d5e !important;background:#fff0f0 !important;}form,input{outline:2px dashed #ff8a3d !important;}img{outline:2px dotted #4c8dff !important;}</style>"
+            : "";
+        const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\';">';
+        dom.sandboxedPreviewFrame.srcdoc = csp + extraCss + html;
+    }
+
+    // ---------- TAB 5: LINKS & ATTACHMENTS ----------
+    function renderLinksAttachmentsTab(r) {
+        const links = r.extractedLinks || [];
+        dom.linksCountMeta.textContent = links.length + " LINKS";
+        clearNode(dom.linksContainer);
+        if (!links.length) {
+            dom.linksContainer.appendChild(el("div", "empty", "No URLs extracted from message body."));
+        } else {
+            const tbl = el("table", "soc");
+            tbl.innerHTML = "<thead><tr><th>DEFANGED URL</th><th>ANCHOR / TARGET</th><th>URLHAUS</th><th>NOTES &amp; REDIRECT TRACE</th></tr></thead>";
+            const tb = el("tbody");
+            links.forEach((lk) => {
+                const tr = el("tr");
+                const uTd = el("td", "mono wrap");
+                uTd.appendChild(copyableSpan(lk.defangedUrl));
+                tr.appendChild(uTd);
+
+                const tgtTd = el("td", "mono");
+                tgtTd.appendChild(el("div", "", "Target: " + (lk.targetHost || "—")));
+                if (lk.displayHost) tgtTd.appendChild(el("div", "dim", "Shown: " + lk.displayHost));
+                if (lk.deceptiveMismatch) tgtTd.appendChild(el("span", "badge sev-CRITICAL", "DECEPTIVE MISMATCH"));
+                if (lk.punycodeHost) tgtTd.appendChild(el("span", "badge sev-HIGH", "IDN: " + (lk.decodedHost || "")));
+                tr.appendChild(tgtTd);
+
+                const uhTd = el("td");
+                const uh = lk.urlHaus;
+                const st = uh?.lookupStatus || "NOT_APPLICABLE";
+                uhTd.appendChild(el("span", "badge " + statusClass(st), "URLHAUS:" + st));
+                if (uh?.threat) uhTd.appendChild(el("div", "mono dim", uh.threat));
+                tr.appendChild(uhTd);
+
+                const nTd = el("td");
+                if (lk.note) nTd.appendChild(el("div", "muted", lk.note));
+                const traceBtn = el("button", "btn-mini", "TRACE REDIRECTS");
+                traceBtn.type = "button";
+                const traceOut = el("div", "trace-out");
+                traceBtn.addEventListener("click", () => runRedirectTrace(lk.rawUrl, traceBtn, traceOut));
+                nTd.appendChild(traceBtn);
+                nTd.appendChild(traceOut);
+                tr.appendChild(nTd);
+                tb.appendChild(tr);
+            });
+            tbl.appendChild(tb);
+            dom.linksContainer.appendChild(tbl);
+        }
+
+        // QR Codes
+        const qrs = r.qrCodeFindings || [];
+        dom.qrCountMeta.textContent = qrs.length + " QR CODES";
+        clearNode(dom.qrContainer);
+        if (!qrs.length) {
+            dom.qrContainer.appendChild(el("div", "empty", "No QR codes decoded in attached/inline images."));
+        } else {
+            const tbl = el("table", "soc");
+            tbl.innerHTML = "<thead><tr><th>IMAGE SOURCE</th><th>URL?</th><th>HOST</th><th>DEFANGED PAYLOAD</th></tr></thead>";
+            const tb = el("tbody");
+            qrs.forEach((q) => {
+                const tr = el("tr");
+                tr.appendChild(el("td", "mono", q.sourceName));
+                tr.appendChild(el("td", "", "")).appendChild(el("span", "badge " + (q.containsUrl ? "sev-HIGH" : "sev-MEDIUM"), q.containsUrl ? "URL" : "TEXT"));
+                tr.appendChild(el("td", "mono", q.extractedHost || "—"));
+                const pTd = el("td", "mono wrap");
+                pTd.appendChild(copyableSpan(q.defangedPayload));
+                tr.appendChild(pTd);
+                tb.appendChild(tr);
+            });
+            tbl.appendChild(tb);
+            dom.qrContainer.appendChild(tbl);
+        }
+
+        // Attachments
+        const atts = r.attachments || [];
+        dom.attachmentsCountMeta.textContent = atts.length + " ATTACHMENTS";
+        clearNode(dom.attachmentsContainer);
+        if (!atts.length) {
+            dom.attachmentsContainer.appendChild(el("div", "empty", "No MIME attachments found."));
+        } else {
+            const tbl = el("table", "soc");
+            tbl.innerHTML = "<thead><tr><th>FILENAME / TYPE</th><th>SIZE</th><th>SHA-256</th><th>FLAGS &amp; THREAT INTEL</th></tr></thead>";
+            const tb = el("tbody");
+            atts.forEach((a) => {
+                const tr = el("tr");
+                const fTd = el("td");
+                fTd.appendChild(el("div", "mono", a.filename.replace(/\u202E/g, "[U+202E]")));
+                fTd.appendChild(el("div", "mono dim", a.contentType));
+                tr.appendChild(fTd);
+                tr.appendChild(el("td", "mono", formatBytes(a.sizeBytes)));
+                const sTd = el("td", "mono wrap");
+                sTd.appendChild(copyableSpan(a.sha256));
+                tr.appendChild(sTd);
+
+                const flTd = el("td");
+                if (a.rtloDetected) flTd.appendChild(el("span", "badge sev-CRITICAL", "RTLO U+202E"));
+                if (a.zipBombDetected) flTd.appendChild(el("span", "badge sev-CRITICAL", "ZIP BOMB"));
+                if (a.encryptedZip) flTd.appendChild(el("span", "badge sev-HIGH", "ENCRYPTED ZIP"));
+                if (a.doubleExtension) flTd.appendChild(el("span", "badge sev-CRITICAL", "DOUBLE EXT"));
+                if (a.suspicious && !a.rtloDetected && !a.doubleExtension) flTd.appendChild(el("span", "badge sev-HIGH", "SUSPICIOUS"));
+                if (a.virusTotal) {
+                    const st = a.virusTotal.lookupStatus || "DISABLED";
+                    const txt = a.virusTotal.queried && a.virusTotal.found
+                        ? ("VT:" + a.virusTotal.malicious + "/" + a.virusTotal.totalEngines)
+                        : ("VT:" + st);
+                    flTd.appendChild(document.createTextNode(" "));
+                    flTd.appendChild(el("span", "badge " + statusClass(st), txt));
+                }
+                if (a.urlHaus) {
+                    const st = a.urlHaus.lookupStatus || "NOT_APPLICABLE";
+                    flTd.appendChild(document.createTextNode(" "));
+                    flTd.appendChild(el("span", "badge " + statusClass(st), "URLHAUS:" + st));
+                }
+                if (a.riskNote) flTd.appendChild(el("div", "muted", a.riskNote));
+                tr.appendChild(flTd);
+                tb.appendChild(tr);
+            });
+            tbl.appendChild(tb);
+            dom.attachmentsContainer.appendChild(tbl);
+        }
+    }
+
+    async function runRedirectTrace(rawUrl, btn, outEl) {
+        if (!rawUrl) return;
+        btn.disabled = true;
+        btn.textContent = "TRACING...";
+        clearNode(outEl);
+        try {
+            const res = await fetch("/api/url/trace", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ url: rawUrl, airGapped: state.airGapped })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+            if (data.ssrfBlocked) {
+                outEl.appendChild(el("div", "badge sev-CRITICAL", "SSRF BLOCKED: " + (data.error || "Private/internal IP")));
+            } else if (data.error) {
+                outEl.appendChild(el("div", "badge st-warn", data.error));
+            }
+            (data.hops || []).forEach((h) => {
+                outEl.appendChild(el("div", "trace-hop", "#" + h.step + " [" + h.statusCode + "] " + h.defangedUrl + (h.resolvedIp ? " (" + h.resolvedIp + ")" : "") + (h.note ? " — " + h.note : "")));
+            });
+        } catch (err) {
+            outEl.appendChild(el("div", "badge st-bad", err.message));
+        } finally {
+            btn.disabled = false;
+            btn.textContent = "TRACE REDIRECTS";
+        }
+    }
+
+    // ---------- TAB 6: TIMELINE ----------
+    function renderTimelineTab(r) {
+        const events = r.timeline || [];
+        dom.timelineCountMeta.textContent = events.length + " EVENTS";
+        clearNode(dom.timelineContainer);
+        if (!events.length) {
+            dom.timelineContainer.appendChild(el("div", "empty", "No forensic timeline events generated."));
+            return;
+        }
+        events.forEach((ev) => {
+            const row = el("div", "tl-row" + (ev.anomaly ? " anomaly" : ""));
+            row.appendChild(el("div", "tl-seq", "#" + ev.sequence));
+            const cat = el("div");
+            const catCls = ev.anomaly ? "sev-CRITICAL" : (ev.timeCategory === "EXTERNAL_LOOKUP" ? "st-warn" : "sev-INFO");
+            cat.appendChild(el("span", "badge " + catCls, ev.timeCategory));
+            row.appendChild(cat);
+
+            const ts = el("div", "tl-ts");
+            ts.textContent = ev.timestamp || "—";
+            if (ev.deltaSeconds !== null && ev.deltaSeconds !== undefined) {
+                ts.appendChild(el("div", "tl-delta", "Δ " + (ev.deltaSeconds >= 0 ? "+" : "") + ev.deltaSeconds + "s"));
+            }
+            row.appendChild(ts);
+
+            const desc = el("div");
+            desc.appendChild(el("div", "", ev.summary || ""));
+            desc.appendChild(el("div", "mono dim", "Actor: " + (ev.actor || "—") + (ev.note ? " · " + ev.note : "")));
+            row.appendChild(desc);
+            dom.timelineContainer.appendChild(row);
+        });
+    }
+
+    // ---------- TAB 7: NATIVE INTERACTIVE SVG IOC GRAPH ----------
+    const graphTransform = { tx: 0, ty: 0, scale: 1 };
+
+    function renderIocGraph(r) {
+        const g = r.iocGraph || { nodes: [], edges: [] };
+        const nodes = g.nodes || [];
+        const edges = g.edges || [];
+        dom.iocGraphMeta.textContent = nodes.length + " NODES · " + edges.length + " EDGES";
+        const svg = dom.iocGraphSvg;
+        clearNode(svg);
+
+        if (!nodes.length) {
+            const txt = document.createElementNS("http://www.w3.org/2000/svg", "text");
+            txt.setAttribute("x", "500");
+            txt.setAttribute("y", "280");
+            txt.setAttribute("text-anchor", "middle");
+            txt.setAttribute("fill", "#6E7887");
+            txt.setAttribute("font-family", "monospace");
+            txt.textContent = "NO IOC GRAPH NODES";
+            svg.appendChild(txt);
+            return;
+        }
+
+        const typeColors = {
+            EMAIL: "#4C8DFF",
+            DOMAIN: "#B59CFF",
+            IP: "#E8C547",
+            ASN: "#7FB4FF",
+            URL: "#FF8A3D",
+            ATTACHMENT: "#4FC38A",
+            HASH: "#A9B1BE"
+        };
+
+        const cx = 500, cy = 280;
+        const pos = new Map();
+        const center = nodes.find((n) => n.type === "EMAIL") || nodes[0];
+        pos.set(center.id, { x: cx, y: cy });
+
+        const ring1Types = new Set(["DOMAIN", "IP", "URL", "ATTACHMENT"]);
+        const ring1 = nodes.filter((n) => n.id !== center.id && ring1Types.has(n.type));
+        const ring2 = nodes.filter((n) => n.id !== center.id && !ring1Types.has(n.type));
+
+        ring1.forEach((n, i) => {
+            const angle = (2 * Math.PI * i) / Math.max(1, ring1.length) - Math.PI / 2;
+            pos.set(n.id, { x: cx + 185 * Math.cos(angle), y: cy + 150 * Math.sin(angle) });
+        });
+        ring2.forEach((n, i) => {
+            const angle = (2 * Math.PI * i) / Math.max(1, ring2.length) - Math.PI / 3;
+            pos.set(n.id, { x: cx + 350 * Math.cos(angle), y: cy + 230 * Math.sin(angle) });
+        });
+
+        const ns = "http://www.w3.org/2000/svg";
+        const root = document.createElementNS(ns, "g");
+        graphTransform.tx = 0;
+        graphTransform.ty = 0;
+        graphTransform.scale = 1;
+        const applyTf = () => root.setAttribute("transform", `translate(${graphTransform.tx},${graphTransform.ty}) scale(${graphTransform.scale})`);
+        applyTf();
+
+        edges.forEach((e) => {
+            const a = pos.get(e.from);
+            const b = pos.get(e.to);
+            if (!a || !b) return;
+            const line = document.createElementNS(ns, "line");
+            line.setAttribute("x1", a.x);
+            line.setAttribute("y1", a.y);
+            line.setAttribute("x2", b.x);
+            line.setAttribute("y2", b.y);
+            line.setAttribute("stroke", "#2E3644");
+            line.setAttribute("stroke-width", "1");
+            root.appendChild(line);
+
+            const lbl = document.createElementNS(ns, "text");
+            lbl.setAttribute("x", String((a.x + b.x) / 2));
+            lbl.setAttribute("y", String((a.y + b.y) / 2 - 3));
+            lbl.setAttribute("fill", "#6E7887");
+            lbl.setAttribute("font-size", "8.5");
+            lbl.setAttribute("font-family", "monospace");
+            lbl.setAttribute("text-anchor", "middle");
+            lbl.textContent = e.relation;
+            root.appendChild(lbl);
+        });
+
+        nodes.forEach((n) => {
+            const p = pos.get(n.id);
+            if (!p) return;
+            const grp = document.createElementNS(ns, "g");
+            grp.style.cursor = "pointer";
+
+            const isCrit = n.severity === "CRITICAL" || n.severity === "HIGH";
+            const stroke = isCrit ? "#FF4D5E" : (typeColors[n.type] || "#4C8DFF");
+            const rect = document.createElementNS(ns, "rect");
+            const lblStr = n.label.length > 26 ? n.label.slice(0, 24) + ".." : n.label;
+            const w = Math.max(84, lblStr.length * 6.6 + 18);
+            const h = 32;
+            rect.setAttribute("x", String(p.x - w / 2));
+            rect.setAttribute("y", String(p.y - h / 2));
+            rect.setAttribute("width", String(w));
+            rect.setAttribute("height", String(h));
+            rect.setAttribute("rx", "2");
+            rect.setAttribute("fill", "#12151B");
+            rect.setAttribute("stroke", stroke);
+            rect.setAttribute("stroke-width", isCrit ? "1.5" : "1");
+            grp.appendChild(rect);
+
+            const tType = document.createElementNS(ns, "text");
+            tType.setAttribute("x", String(p.x));
+            tType.setAttribute("y", String(p.y - 3));
+            tType.setAttribute("fill", stroke);
+            tType.setAttribute("font-size", "8.5");
+            tType.setAttribute("font-weight", "700");
+            tType.setAttribute("font-family", "monospace");
+            tType.setAttribute("text-anchor", "middle");
+            tType.textContent = n.type;
+            grp.appendChild(tType);
+
+            const tLbl = document.createElementNS(ns, "text");
+            tLbl.setAttribute("x", String(p.x));
+            tLbl.setAttribute("y", String(p.y + 10));
+            tLbl.setAttribute("fill", "#E3E7ED");
+            tLbl.setAttribute("font-size", "10");
+            tLbl.setAttribute("font-family", "monospace");
+            tLbl.setAttribute("text-anchor", "middle");
+            tLbl.textContent = lblStr;
+            grp.appendChild(tLbl);
+
+            grp.addEventListener("mouseenter", (evt) => {
+                dom.iocGraphTip.textContent = `[${n.type} · ${n.severity}] ${n.label}`;
+                dom.iocGraphTip.hidden = false;
+                const box = dom.iocGraphWrap.getBoundingClientRect();
+                dom.iocGraphTip.style.left = Math.min(box.width - 200, evt.clientX - box.left + 12) + "px";
+                dom.iocGraphTip.style.top = Math.max(8, evt.clientY - box.top - 10) + "px";
+            });
+            grp.addEventListener("mouseleave", () => { dom.iocGraphTip.hidden = true; });
+            grp.addEventListener("click", (evt) => {
+                evt.stopPropagation();
+                copyText(n.label, n.type + ": " + n.label);
+            });
+            root.appendChild(grp);
+        });
+
+        svg.appendChild(root);
+
+        // Pan & Zoom handlers
+        svg._applyTf = applyTf;
+        if (!svg._boundEvents) {
+            svg._boundEvents = true;
+            let dragging = false, sx = 0, sy = 0;
+            svg.addEventListener("mousedown", (e) => {
+                dragging = true;
+                sx = e.clientX;
+                sy = e.clientY;
+                svg.classList.add("dragging");
+            });
+            window.addEventListener("mousemove", (e) => {
+                if (!dragging) return;
+                graphTransform.tx += (e.clientX - sx);
+                graphTransform.ty += (e.clientY - sy);
+                sx = e.clientX;
+                sy = e.clientY;
+                if (svg._applyTf) svg._applyTf();
+            });
+            window.addEventListener("mouseup", () => {
+                dragging = false;
+                svg.classList.remove("dragging");
+            });
+            svg.addEventListener("wheel", (e) => {
+                e.preventDefault();
+                const delta = e.deltaY < 0 ? 1.12 : 0.89;
+                graphTransform.scale = Math.min(3.5, Math.max(0.4, graphTransform.scale * delta));
+                if (svg._applyTf) svg._applyTf();
+            }, { passive: false });
+            dom.resetGraphZoomBtn.addEventListener("click", () => {
+                graphTransform.tx = 0;
+                graphTransform.ty = 0;
+                graphTransform.scale = 1;
+                if (svg._applyTf) svg._applyTf();
+            });
+        }
+    }
+
+    // ---------- TAB 8: CASES ----------
+    async function loadCases(selectId) {
+        try {
+            const res = await fetch("/api/cases");
+            if (!res.ok) return;
+            const list = await res.json();
+            state.cases = Array.isArray(list) ? list : [];
+            dom.tabCountCases.textContent = String(state.cases.length);
+            renderCasesList();
+
+            const targetId = selectId || state.selectedCaseId;
+            if (targetId && state.cases.some((c) => c.caseId === targetId)) {
+                await openCaseDetail(targetId);
+            } else if (!state.selectedCaseId && state.cases.length) {
+                await openCaseDetail(state.cases[0].caseId);
+            }
+        } catch (err) {
+            showError("Failed to load cases: " + err.message);
+        }
+    }
+
+    function renderCasesList() {
+        clearNode(dom.casesListContainer);
+        if (!state.cases.length) {
+            dom.casesListContainer.appendChild(el("div", "empty", "No local cases persisted yet. Analyze an .eml file to create one."));
+            return;
+        }
+        const tbl = el("table", "soc");
+        tbl.innerHTML = "<thead><tr><th>CASE ID</th><th>SOURCE</th><th>RISK</th><th>STATUS</th><th>ANALYST VERDICT</th><th>UPDATED</th></tr></thead>";
+        const tb = el("tbody");
+        state.cases.forEach((c) => {
+            const tr = el("tr", "clickable" + (c.caseId === state.selectedCaseId ? " selected" : ""));
+            tr.title = "Click to inspect triage · Double-click to reopen full analysis in workspace";
+            tr.appendChild(el("td", "mono", c.caseId));
+            tr.appendChild(el("td", "mono wrap", c.sourceFilename || "—"));
+            tr.appendChild(el("td", "", "")).appendChild(el("span", "badge " + sevClass(c.riskLevel), c.riskScore + " " + c.riskLevel));
+            tr.appendChild(el("td", "mono", c.investigationStatus));
+            tr.appendChild(el("td", "", "")).appendChild(el("span", "badge " + sevClass(c.analystVerdict), c.analystVerdict));
+            tr.appendChild(el("td", "mono dim", (c.updatedAt || "").replace("T", " ").slice(0, 19)));
+            tr.addEventListener("click", () => openCaseDetail(c.caseId));
+            tr.addEventListener("dblclick", () => reopenCaseAnalysis(c.caseId));
+            tb.appendChild(tr);
+        });
+        tbl.appendChild(tb);
+        dom.casesListContainer.appendChild(tbl);
+    }
+
+    async function openCaseDetail(caseId) {
+        try {
+            const res = await fetch("/api/cases/" + encodeURIComponent(caseId));
+            if (!res.ok) throw new Error("Case not found");
+            const rec = await res.json();
+            state.selectedCaseId = rec.caseId;
+            state.selectedCase = rec;
+            renderCasesList();
+            renderCaseDetail(rec);
+        } catch (err) {
+            showError(err.message);
+        }
+    }
+
+    async function reopenCaseAnalysis(caseId) {
+        if (!caseId) return;
+        hideError();
+        setBusy(true, "REOPENING " + caseId + "...");
+        try {
+            const res = await fetch("/api/cases/" + encodeURIComponent(caseId) + "/analysis");
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+            state.batchResult = null;
+            dom.tabBtnCampaign.hidden = true;
+            state.unredactedAnalysis = data;
+            state.redactedAnalysis = null;
+            state.unredactedRawInput = (data.rawHeaderLines || []).join("\n");
+            dom.selectedFileLabel.textContent = data.sourceName || caseId;
+
+            if (state.redactPii) {
+                dom.rawHeadersInput.readOnly = true;
+                dom.rawHeadersInput.value = redactRawTextClient(state.unredactedRawInput, data);
+                state.redactedAnalysis = data.piiRedacted ? data : await fetchRedactedFromBackend(data);
+                renderAnalysis(state.redactedAnalysis);
+            } else {
+                dom.rawHeadersInput.readOnly = false;
+                dom.rawHeadersInput.value = state.unredactedRawInput;
+                renderAnalysis(data);
+            }
+            updateInputLineCount();
+            activateTab("overview");
+            showToast("LOADED " + caseId);
+        } catch (err) {
+            showError("Unable to open saved analysis: " + err.message);
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    function renderCaseDetail(c) {
+        dom.caseDetailTitle.textContent = "CASE TRIAGE // " + c.caseId;
+        dom.openCaseAnalysisBtn.disabled = false;
+        dom.exportCaseJsonBtn.disabled = false;
+        dom.deleteCaseBtn.disabled = false;
+        clearNode(dom.caseDetailBody);
+
+        // Metadata
+        const metaTbl = el("table", "kv");
+        metaTbl.style.marginBottom = "12px";
+        [
+            ["ARTIFACT", c.sourceFilename],
+            ["SHA-256", c.artifactSha256],
+            ["SUBJECT", c.subject || "—"],
+            ["FROM", c.fromAddress || "—"],
+            ["AUTO VERDICT", c.automatedVerdict + " (" + c.riskScore + "/100 " + c.riskLevel + ")"]
+        ].forEach(([k, v]) => {
+            const tr = el("tr");
+            tr.appendChild(el("th", "", k));
+            tr.appendChild(el("td", "mono", v));
+            metaTbl.appendChild(tr);
+        });
+        dom.caseDetailBody.appendChild(metaTbl);
+
+        // Analyst Verdict Form
+        const statusSel = el("select");
+        ["OPEN", "IN_REVIEW", "CLOSED"].forEach((opt) => {
+            const o = el("option", "", opt);
+            o.value = opt;
+            if (c.investigationStatus === opt) o.selected = true;
+            statusSel.appendChild(o);
+        });
+        const verdictSel = el("select");
+        ["UNASSIGNED", "BENIGN", "SUSPICIOUS", "MALICIOUS"].forEach((opt) => {
+            const o = el("option", "", opt);
+            o.value = opt;
+            if (c.analystVerdict === opt) o.selected = true;
+            verdictSel.appendChild(o);
+        });
+        const reasonInput = el("textarea", "field");
+        reasonInput.placeholder = "Document analyst reasoning and evidence basis...";
+        reasonInput.value = c.analystReasoning || "";
+
+        const r1 = el("div", "form-row");
+        r1.appendChild(el("label", "", "STATUS"));
+        r1.appendChild(statusSel);
+        const r2 = el("div", "form-row");
+        r2.appendChild(el("label", "", "ANALYST VERDICT"));
+        r2.appendChild(verdictSel);
+        const r3 = el("div", "form-row");
+        r3.appendChild(el("label", "", "REASONING"));
+        r3.appendChild(reasonInput);
+        dom.caseDetailBody.appendChild(r1);
+        dom.caseDetailBody.appendChild(r2);
+        dom.caseDetailBody.appendChild(r3);
+
+        const saveBtn = el("button", "btn btn-accent", "SAVE VERDICT");
+        saveBtn.type = "button";
+        saveBtn.style.marginBottom = "14px";
+        saveBtn.addEventListener("click", async () => {
+            const res = await fetch("/api/cases/" + encodeURIComponent(c.caseId) + "/verdict", {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    investigationStatus: statusSel.value,
+                    analystVerdict: verdictSel.value,
+                    reasoning: reasonInput.value
+                })
+            });
+            const updated = await res.json();
+            if (!res.ok) { showError(updated.error || "Failed to save verdict"); return; }
+            showToast("VERDICT SAVED");
+            await loadCases(c.caseId);
+        });
+        dom.caseDetailBody.appendChild(saveBtn);
+
+        // Findings triage
+        if (c.findings && c.findings.length) {
+            const hdr = el("div", "sec-title", "FINDING TRIAGE CLASSIFICATION");
+            hdr.style.margin = "8px 0";
+            dom.caseDetailBody.appendChild(hdr);
+            const tbl = el("table", "soc");
+            tbl.style.marginBottom = "14px";
+            tbl.innerHTML = "<thead><tr><th>ID</th><th>SEV</th><th>TITLE</th><th>CLASSIFICATION</th></tr></thead>";
+            const tb = el("tbody");
+            c.findings.forEach((f) => {
+                const tr = el("tr");
+                const dispId = state.redactPii ? redactRawTextClient(f.id, state.unredactedAnalysis) : f.id;
+                const dispTitle = state.redactPii ? redactRawTextClient(f.title, state.unredactedAnalysis) : f.title;
+                tr.appendChild(el("td", "mono", dispId));
+                tr.appendChild(el("td", "", "")).appendChild(el("span", "badge " + sevClass(f.severity), f.severity));
+                tr.appendChild(el("td", "", dispTitle));
+                const sel = el("select", "review-select");
+                const currentRev = (c.findingReviews || {})[f.id] || "UNREVIEWED";
+                ["UNREVIEWED", "BENIGN", "SUSPICIOUS", "MALICIOUS"].forEach((cls) => {
+                    const o = el("option", "", cls);
+                    o.value = cls;
+                    if (currentRev === cls) o.selected = true;
+                    sel.appendChild(o);
+                });
+                sel.addEventListener("change", async () => {
+                    const res = await fetch("/api/cases/" + encodeURIComponent(c.caseId) + "/findings/" + encodeURIComponent(f.id), {
+                        method: "PUT",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ classification: sel.value })
+                    });
+                    if (res.ok) {
+                        showToast(f.id + " -> " + sel.value);
+                        await loadCases(c.caseId);
+                    }
+                });
+                tr.appendChild(el("td")).appendChild(sel);
+                tb.appendChild(tr);
+            });
+            tbl.appendChild(tb);
+            dom.caseDetailBody.appendChild(tbl);
+        }
+
+        // Analyst Notes
+        const nHdr = el("div", "sec-title", "ANALYST NOTES (" + (c.notes || []).length + ")");
+        nHdr.style.margin = "8px 0";
+        dom.caseDetailBody.appendChild(nHdr);
+
+        (c.notes || []).forEach((n) => {
+            const box = el("div", "note");
+            box.appendChild(el("div", "note-meta", n.author + " · " + n.createdAt));
+            box.appendChild(el("div", "", n.content));
+            dom.caseDetailBody.appendChild(box);
+        });
+
+        const noteRow = el("div", "toolbar-group");
+        noteRow.style.marginTop = "8px";
+        const authorIn = el("input");
+        authorIn.type = "text";
+        authorIn.placeholder = "Analyst";
+        authorIn.value = "SOC Analyst";
+        authorIn.style.width = "130px";
+        const contentIn = el("input");
+        contentIn.type = "text";
+        contentIn.placeholder = "Add forensic note...";
+        contentIn.style.flex = "1";
+        const addNoteBtn = el("button", "btn btn-accent", "ADD NOTE");
+        addNoteBtn.type = "button";
+        addNoteBtn.addEventListener("click", async () => {
+            if (!contentIn.value.trim()) return;
+            const res = await fetch("/api/cases/" + encodeURIComponent(c.caseId) + "/notes", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ author: authorIn.value, content: contentIn.value })
+            });
+            const updated = await res.json();
+            if (!res.ok) { showError(updated.error || "Failed to add note"); return; }
+            showToast("NOTE ADDED");
+            await loadCases(c.caseId);
+        });
+        noteRow.appendChild(authorIn);
+        noteRow.appendChild(contentIn);
+        noteRow.appendChild(addNoteBtn);
+        dom.caseDetailBody.appendChild(noteRow);
+    }
+
+    // ---------- TAB 9: EXPORT ----------
+    function renderExportTab(r) {
+        dom.exportCaseMeta.textContent = (r.caseId || "") + " · " + (r.sourceName || "") + (r.piiRedacted ? " · [PII REDACTED]" : "");
+        clearNode(dom.exportCardsGrid);
+        dom.exportPreviewSection.hidden = true;
+        state.activeExportIndex = -1;
+
+        const base = (r.sourceName || "artifact").replace(/\.eml$/i, "") + (r.piiRedacted ? "-redacted" : "");
+        const items = [
+            { title: "MARKDOWN REPORT (.MD)", desc: "Executive SOC incident report with findings, MITRE ATT&CK, and routing.", ext: base + "-report.md", mime: "text/markdown", content: r.markdownReport || "" },
+            { title: "STIX 2.1 BUNDLE (.JSON)", desc: "Standardized Threat Intelligence bundle (Observed Data, Indicators, Malware/Attack Patterns).", ext: base + "-stix21.json", mime: "application/json", content: r.stixBundleJson || "" },
+            { title: "YARA RULE (.YAR)", desc: "Auto-generated YARA detection rule targeting extracted strings and hashes.", ext: base + ".yar", mime: "text/plain", content: r.yaraRule || "" },
+            { title: "POSTFIX FILTER (.CF)", desc: "Postfix header/sender reject rules for immediate perimeter blocking.", ext: base + "-postfix.cf", mime: "text/plain", content: r.postfixRules || "" },
+            { title: "RAW ANALYSIS JSON", desc: "Complete structured AnalysisResult JSON payload.", ext: base + "-analysis.json", mime: "application/json", content: JSON.stringify(r, null, 2) }
+        ];
+
+        items.forEach((it, idx) => {
+            const card = el("div", "export-card");
+            card.appendChild(el("h4", "", it.title));
+            card.appendChild(el("p", "", it.desc));
+            const acts = el("div", "actions");
+            const prevBtn = el("button", "btn-mini", "PREVIEW");
+            prevBtn.type = "button";
+            prevBtn.addEventListener("click", () => {
+                state.activeExportIndex = idx;
+                state.activeExportContent = it.content;
+                dom.exportPreviewTitle.textContent = "PREVIEW // " + it.ext;
+                dom.exportPreviewCode.textContent = it.content;
+                dom.exportPreviewSection.hidden = false;
+            });
+            const copyBtn = el("button", "btn-mini", "COPY");
+            copyBtn.type = "button";
+            copyBtn.addEventListener("click", () => copyText(it.content, it.title));
+            const dlBtn = el("button", "btn-mini btn-accent", "DOWNLOAD");
+            dlBtn.type = "button";
+            dlBtn.addEventListener("click", () => downloadBlob(it.content, it.ext, it.mime));
+            acts.appendChild(prevBtn);
+            acts.appendChild(copyBtn);
+            acts.appendChild(dlBtn);
+            card.appendChild(acts);
+            dom.exportCardsGrid.appendChild(card);
+        });
+    }
+
+    function downloadBlob(content, filename, mimeType) {
+        const blob = new Blob([content], { type: mimeType + ";charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    }
+
+    // ---------- TAB 10: CAMPAIGN CORRELATION ----------
+    function renderCampaignTab(batch) {
+        dom.batchSummaryMeta.textContent = batch.totalFiles + " FILES · MAX RISK " + batch.highestRiskScore + "/100 · CRITICAL " + batch.criticalCount;
+        dom.campaignStatusBadge.textContent = batch.campaignDetected ? "COORDINATED CAMPAIGN DETECTED" : "NO SHARED INFRASTRUCTURE";
+
+        clearNode(dom.batchFilesContainer);
+        const tbl = el("table", "soc");
+        tbl.innerHTML = "<thead><tr><th>FILE</th><th>RISK</th><th>FROM</th><th>SUBJECT</th><th>HOPS</th></tr></thead>";
+        const tb = el("tbody");
+        (batch.results || []).forEach((res) => {
+            const tr = el("tr", "clickable");
+            tr.appendChild(el("td", "mono", res.sourceName));
+            tr.appendChild(el("td", "", "")).appendChild(el("span", "badge " + sevClass(res.riskLevel), res.riskScore + " " + res.riskLevel));
+            tr.appendChild(el("td", "mono", res.from?.email || "—"));
+            tr.appendChild(el("td", "", res.subject || "—"));
+            tr.appendChild(el("td", "mono", String((res.receivedHops || []).length)));
+            tr.addEventListener("click", () => {
+                renderAnalysis(res);
+                activateTab("overview");
+            });
+            tb.appendChild(tr);
+        });
+        tbl.appendChild(tb);
+        dom.batchFilesContainer.appendChild(tbl);
+
+        clearNode(dom.campaignCorrelationContainer);
+        const groups = [
+            ["SHARED IPS", batch.sharedIps],
+            ["SHARED ASNS", batch.sharedAsns],
+            ["SHARED MAILERS", batch.sharedMailers],
+            ["SHARED LINKS", batch.sharedLinks],
+            ["SHARED DOMAINS", batch.sharedDomains]
+        ];
+        let any = false;
+        groups.forEach(([title, list]) => {
+            if (!list || !list.length) return;
+            any = true;
+            const sec = el("div", "corr");
+            sec.appendChild(el("div", "corr-title mono", title + " (" + list.length + ")"));
+            list.forEach((ind) => {
+                const line = el("div", "mono");
+                line.appendChild(copyableSpan(ind.value));
+                line.appendChild(el("span", "dim", " — seen in " + ind.occurrences + " files: " + (ind.files || []).join(", ")));
+                sec.appendChild(line);
+            });
+            dom.campaignCorrelationContainer.appendChild(sec);
+        });
+        if (!any) {
+            dom.campaignCorrelationContainer.appendChild(el("div", "empty", "No shared IOCs detected across uploaded files."));
+        }
+    }
+
+    // ---------- SETTINGS & SHUTDOWN ----------
+    function renderSettingsStatus(st) {
+        if (!st) return;
+        dom.settingsDataDir.textContent = st.dataDirectory || "~/EML-Forensics-Data";
+
+        dom.vtStatusBadge.textContent = st.vtConfigured ? "CONFIGURED" : "NOT SET";
+        dom.vtStatusBadge.className = "badge " + (st.vtConfigured ? "st-ok" : "st-na");
+        dom.vtMaskedInfo.textContent = st.vtConfigured ? (st.vtMasked + " (" + st.vtSource + ")") : "";
+        dom.clearVtKeyBtn.disabled = !st.vtConfigured || st.vtSource === "ENV";
+
+        dom.abuseStatusBadge.textContent = st.abuseIpDbConfigured ? "CONFIGURED" : "NOT SET";
+        dom.abuseStatusBadge.className = "badge " + (st.abuseIpDbConfigured ? "st-ok" : "st-na");
+        dom.abuseMaskedInfo.textContent = st.abuseIpDbConfigured ? (st.abuseIpDbMasked + " (" + st.abuseIpDbSource + ")") : "";
+        dom.clearAbuseKeyBtn.disabled = !st.abuseIpDbConfigured || st.abuseIpDbSource === "ENV";
+
+        if (state.currentAnalysis) {
+            dom.intelStatusMeta.textContent = (state.currentAnalysis.airGapped ? "AIR-GAPPED" : "ONLINE")
+                + " · VT:" + (st.vtConfigured ? "ON" : "OFF")
+                + " · ABUSEIPDB:" + (st.abuseIpDbConfigured ? "ON" : "OFF");
+        }
+    }
+
+    async function openSettingsModal() {
+        dom.vtApiKeyInput.value = "";
+        dom.abuseApiKeyInput.value = "";
+        dom.settingsModal.hidden = false;
+        try {
+            const res = await fetch("/api/settings");
+            if (res.ok) renderSettingsStatus(await res.json());
+        } catch (err) {
+            showError("Failed to read local settings: " + err.message);
+        }
+    }
+
+    function closeSettingsModal() {
+        dom.settingsModal.hidden = true;
+    }
+
+    async function saveSettingsKeys(payload, toastMsg) {
+        try {
+            const res = await fetch("/api/settings", {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            });
+            const st = await res.json();
+            if (!res.ok) throw new Error(st.error || ("HTTP " + res.status));
+            renderSettingsStatus(st);
+            dom.vtApiKeyInput.value = "";
+            dom.abuseApiKeyInput.value = "";
+            showToast(toastMsg || "SETTINGS SAVED");
+            return st;
+        } catch (err) {
+            showError("Failed to save settings: " + err.message);
+            return null;
+        }
+    }
+
+    async function triggerServerShutdown() {
+        dom.confirmShutdownBtn.disabled = true;
+        dom.confirmShutdownBtn.textContent = "STOPPING...";
+        try {
+            const res = await fetch("/api/shutdown", { method: "POST" });
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.error || ("HTTP " + res.status));
+            }
+            dom.shutdownModal.hidden = true;
+            clearNode(document.body);
+            const wrap = el("div", "shutdown-screen");
+            const box = el("div", "standby-inner");
+            box.appendChild(el("div", "standby-tag", "[ EML.FORENSICS ENGINE STOPPED // PORT 8080 RELEASED ]"));
+            box.appendChild(el("div", "standby-hint", "Local Spring Boot server has exited cleanly. Persistent cases, full forensic reports, and API settings are saved in ~/EML-Forensics-Data. You may safely close this browser tab."));
+            wrap.appendChild(box);
+            document.body.appendChild(wrap);
+        } catch (err) {
+            dom.confirmShutdownBtn.disabled = false;
+            dom.confirmShutdownBtn.textContent = "EXIT APP";
+            dom.shutdownModal.hidden = true;
+            showError("Shutdown failed: " + err.message);
+        }
+    }
+
+    // ---------- Event Wiring ----------
+    function handleSelectedFiles(fileList) {
+        if (!fileList || !fileList.length) return;
+        if (fileList.length === 1) {
+            const f = fileList[0];
+            const reader = new FileReader();
+            reader.onload = () => {
+                state.unredactedRawInput = typeof reader.result === "string" ? reader.result : "";
+                dom.rawHeadersInput.value = state.redactPii
+                    ? redactRawTextClient(state.unredactedRawInput, state.unredactedAnalysis)
+                    : state.unredactedRawInput;
+                updateInputLineCount();
+            };
+            reader.readAsText(f);
+            uploadSingleFile(f);
+        } else {
+            uploadBatchFiles(fileList);
+        }
+    }
+
+    function init() {
+        document.querySelectorAll(".tab-btn").forEach((btn) => {
+            btn.addEventListener("click", () => activateTab(btn.dataset.tab));
+        });
+
+        dom.airGapToggleBtn.addEventListener("click", () => {
+            state.airGapped = !state.airGapped;
+            dom.airGapToggleBtn.textContent = state.airGapped ? "MODE: AIR-GAPPED" : "MODE: ONLINE";
+            dom.airGapToggleBtn.className = "mode-toggle " + (state.airGapped ? "airgap" : "online");
+            setBusy(false);
+        });
+
+        dom.redactPiiToggleBtn.addEventListener("click", () => {
+            if (!state.redactPii && !dom.rawHeadersInput.readOnly) {
+                state.unredactedRawInput = dom.rawHeadersInput.value || "";
+            }
+            state.redactPii = !state.redactPii;
+            syncPiiState().catch((err) => showError("PII Redaction error: " + err.message));
+        });
+
+        dom.toggleLeftPaneBtn.addEventListener("click", () => toggleLeftPane());
+        window.addEventListener("keydown", (e) => {
+            if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "B")) {
+                e.preventDefault();
+                toggleLeftPane();
+            } else if (e.key === "Escape") {
+                if (!dom.settingsModal.hidden) closeSettingsModal();
+                if (!dom.shutdownModal.hidden) dom.shutdownModal.hidden = true;
+            }
+        });
+
+        dom.modeEditorBtn.addEventListener("click", () => setLeftMode("editor"));
+        dom.modeHighlightBtn.addEventListener("click", () => setLeftMode("highlight"));
+
+        dom.analyzeRawBtn.addEventListener("click", () => analyzeRawHeaders(dom.rawHeadersInput.value, "pasted-headers.eml"));
+        dom.clearInputBtn.addEventListener("click", () => {
+            state.unredactedRawInput = "";
+            dom.rawHeadersInput.value = "";
+            updateInputLineCount();
+            setLeftMode("editor");
+            hideError();
+        });
+        dom.rawHeadersInput.addEventListener("input", () => {
+            if (!state.redactPii) {
+                state.unredactedRawInput = dom.rawHeadersInput.value || "";
+            }
+            updateInputLineCount();
+        });
+
+        dom.dropzone.addEventListener("click", () => dom.fileInput.click());
+        dom.dropzone.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); dom.fileInput.click(); }
+        });
+        dom.fileInput.addEventListener("change", () => {
+            handleSelectedFiles(dom.fileInput.files);
+            dom.fileInput.value = "";
+        });
+        dom.dropzone.addEventListener("dragover", (e) => { e.preventDefault(); dom.dropzone.classList.add("drag"); });
+        dom.dropzone.addEventListener("dragleave", () => dom.dropzone.classList.remove("drag"));
+        dom.dropzone.addEventListener("drop", (e) => {
+            e.preventDefault();
+            dom.dropzone.classList.remove("drag");
+            if (e.dataTransfer && e.dataTransfer.files) handleSelectedFiles(e.dataTransfer.files);
+        });
+
+        dom.toggleHighlightLinksBtn.addEventListener("click", () => {
+            state.highlightPreviewLinks = !state.highlightPreviewLinks;
+            dom.toggleHighlightLinksBtn.textContent = "HIGHLIGHT LINKS & TRACKERS: " + (state.highlightPreviewLinks ? "ON" : "OFF");
+            if (state.currentAnalysis) renderVisualPreview(state.currentAnalysis);
+        });
+
+        dom.topCaseId.addEventListener("click", () => copyText(dom.topCaseId.dataset.copy, dom.topCaseId.dataset.copy));
+        dom.topSha256.addEventListener("click", () => copyText(dom.topSha256.dataset.copy, "SHA-256"));
+
+        dom.jumpCasesBtn.addEventListener("click", () => activateTab("cases"));
+        dom.jumpExportBtn.addEventListener("click", () => activateTab("export"));
+        dom.resetViewBtn.addEventListener("click", () => {
+            state.unredactedAnalysis = null;
+            state.redactedAnalysis = null;
+            state.currentAnalysis = null;
+            state.batchResult = null;
+            state.activeExportIndex = -1;
+            dom.tabBtnCampaign.hidden = true;
+            dom.topArtifactName.textContent = "NO ARTIFACT";
+            dom.topCaseId.hidden = true;
+            dom.topSha256.hidden = true;
+            dom.topRiskBadge.textContent = "--/100";
+            dom.topRiskBadge.className = "badge sev-INFO";
+            dom.topConfBadge.textContent = "--";
+            dom.topHopCount.textContent = "0";
+            dom.topProcTime.textContent = "0 ms";
+            dom.jumpExportBtn.disabled = true;
+            dom.resetViewBtn.disabled = true;
+            dom.modeHighlightBtn.disabled = true;
+            dom.selectedFileLabel.textContent = "ready";
+            setLeftMode("editor");
+            activateTab("overview");
+        });
+
+        dom.refreshCasesBtn.addEventListener("click", () => loadCases());
+        dom.openCaseAnalysisBtn.addEventListener("click", () => {
+            if (state.selectedCaseId) reopenCaseAnalysis(state.selectedCaseId);
+        });
+        dom.exportCaseJsonBtn.addEventListener("click", () => {
+            if (state.selectedCase) {
+                const rawJson = JSON.stringify(state.selectedCase, null, 2);
+                const outJson = state.redactPii ? redactRawTextClient(rawJson, state.unredactedAnalysis) : rawJson;
+                const suffix = state.redactPii ? "-redacted.json" : ".json";
+                downloadBlob(outJson, state.selectedCase.caseId + suffix, "application/json");
+            }
+        });
+        dom.deleteCaseBtn.addEventListener("click", async () => {
+            if (!state.selectedCaseId) return;
+            const res = await fetch("/api/cases/" + encodeURIComponent(state.selectedCaseId), { method: "DELETE" });
+            if (res.ok) {
+                showToast("CASE DELETED");
+                state.selectedCaseId = null;
+                state.selectedCase = null;
+                dom.openCaseAnalysisBtn.disabled = true;
+                dom.exportCaseJsonBtn.disabled = true;
+                dom.deleteCaseBtn.disabled = true;
+                clearNode(dom.caseDetailBody);
+                dom.caseDetailBody.appendChild(el("div", "empty", "Select a case on the left."));
+                await loadCases();
+            }
+        });
+        dom.copyExportPreviewBtn.addEventListener("click", () => copyText(state.activeExportContent, "EXPORT"));
+
+        dom.openSettingsBtn.addEventListener("click", openSettingsModal);
+        dom.closeSettingsTopBtn.addEventListener("click", closeSettingsModal);
+        dom.closeSettingsBtn.addEventListener("click", closeSettingsModal);
+        dom.settingsModal.addEventListener("click", (e) => {
+            if (e.target === dom.settingsModal) closeSettingsModal();
+        });
+        dom.saveSettingsBtn.addEventListener("click", async () => {
+            const st = await saveSettingsKeys({
+                vtApiKey: dom.vtApiKeyInput.value,
+                abuseIpDbApiKey: dom.abuseApiKeyInput.value
+            }, "API KEYS UPDATED");
+            if (st) closeSettingsModal();
+        });
+        dom.clearVtKeyBtn.addEventListener("click", () => saveSettingsKeys({ clearVt: true }, "VIRUSTOTAL KEY CLEARED"));
+        dom.clearAbuseKeyBtn.addEventListener("click", () => saveSettingsKeys({ clearAbuseIpDb: true }, "ABUSEIPDB KEY CLEARED"));
+
+        dom.exitAppBtn.addEventListener("click", () => { dom.shutdownModal.hidden = false; });
+        dom.cancelShutdownBtn.addEventListener("click", () => { dom.shutdownModal.hidden = true; });
+        dom.shutdownModal.addEventListener("click", (e) => {
+            if (e.target === dom.shutdownModal) dom.shutdownModal.hidden = true;
+        });
+        dom.confirmShutdownBtn.addEventListener("click", triggerServerShutdown);
+
+        updateInputLineCount();
+        loadCases();
+        fetch("/api/settings").then((r) => r.ok ? r.json() : null).then(renderSettingsStatus).catch(() => {});
+    }
+
+    init();
+})();

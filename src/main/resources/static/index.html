@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>EML.FORENSICS // Enterprise SOC Threat Intel Workbench</title>
+    <link rel="icon" type="image/x-icon" href="/favicon.ico">
+    <link rel="stylesheet" href="/styles.css?v=2.2">
+</head>
+<body>
+<div class="soc-shell">
+    <header class="topbar">
+        <div class="brand">
+            <button type="button" class="pane-toggle-btn" id="toggleLeftPaneBtn" title="Hide or show raw headers pane (Ctrl+B)" aria-expanded="true">
+                [ &#9664; HIDE HEADERS ]
+            </button>
+            <span class="brand-id">EML.<b>FORENSICS</b></span>
+            <span class="sep">|</span>
+            <span class="artifact-name mono" id="topArtifactName">NO ARTIFACT</span>
+            <span class="badge copyable" id="topCaseId" data-copy="" hidden title="Click to copy Case ID"></span>
+            <span class="badge copyable" id="topSha256" data-copy="" hidden title="Click to copy SHA-256"></span>
+        </div>
+
+        <div class="top-metrics">
+            <button type="button" class="mode-toggle online" id="airGapToggleBtn" title="Toggle ONLINE vs AIR-GAPPED (zero external DNS/RDAP/Threat-Intel lookups)">
+                MODE: ONLINE
+            </button>
+            <button type="button" class="pii-toggle off" id="redactPiiToggleBtn" title="Sanitize recipient emails, private IPs, and local mail servers across UI and exports">
+                [ REDACT PII: OFF ]
+            </button>
+            <div class="metric">
+                <span class="metric-lbl">RISK</span>
+                <span class="badge sev-INFO" id="topRiskBadge">--/100</span>
+            </div>
+            <div class="metric">
+                <span class="metric-lbl">CONF</span>
+                <span class="badge sev-INFO" id="topConfBadge">--</span>
+            </div>
+            <div class="metric">
+                <span class="metric-lbl">HOPS</span>
+                <span class="metric-val" id="topHopCount">0</span>
+            </div>
+            <div class="metric">
+                <span class="metric-lbl">PROC</span>
+                <span class="metric-val" id="topProcTime">0 ms</span>
+            </div>
+        </div>
+
+        <div class="toolbar-group">
+            <button type="button" class="btn" id="jumpCasesBtn">CASES</button>
+            <button type="button" class="btn btn-accent" id="jumpExportBtn" disabled>EXPORT</button>
+            <button type="button" class="btn" id="resetViewBtn" disabled>RESET</button>
+            <button type="button" class="btn" id="openSettingsBtn">SETTINGS</button>
+            <button type="button" class="btn btn-danger-solid" id="exitAppBtn" title="Gracefully shut down local EML.FORENSICS server">EXIT APP</button>
+        </div>
+    </header>
+
+    <div class="workspace" id="workspaceGrid">
+        <!-- LEFT PANE: INPUT & SYNTAX-HIGHLIGHTED RAW HEADERS -->
+        <aside class="left-pane" id="leftPane" aria-label="Input and raw headers">
+            <div class="pane-toolbar">
+                <div class="seg">
+                    <button type="button" class="active" id="modeEditorBtn">RAW INPUT</button>
+                    <button type="button" id="modeHighlightBtn" disabled>HEADERS VIEW</button>
+                </div>
+                <div class="toolbar-group">
+                    <button type="button" class="btn-mini" id="clearInputBtn">CLEAR</button>
+                    <button type="button" class="btn-mini btn-accent" id="analyzeRawBtn">ANALYZE</button>
+                </div>
+            </div>
+
+            <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Drop or select one or more .eml files">
+                <input type="file" id="fileInput" accept=".eml,.txt,.msg,message/rfc822" multiple hidden>
+                <span class="dropzone-title">DROP .EML FILE(S) / MULTI-FILE BATCH</span>
+                <span class="dropzone-file mono" id="selectedFileLabel">ready</span>
+            </div>
+
+            <div class="error-bar mono" id="errorBanner" role="alert" hidden></div>
+
+            <div class="left-body">
+                <textarea
+                        id="rawHeadersInput"
+                        class="raw-editor"
+                        spellcheck="false"
+                        placeholder="Paste raw RFC 5322 headers or full .eml content here, or drop single/multiple .eml files above..."
+                ></textarea>
+                <div class="raw-viewer" id="rawViewer" hidden></div>
+            </div>
+
+            <div class="statusbar mono">
+                <span id="leftStatusText">ENGINE READY · ONLINE THREAT INTEL</span>
+                <span id="leftLineCount">0 LINES</span>
+            </div>
+        </aside>
+
+        <!-- RIGHT PANE: TABBED FORENSIC WORKSTATION -->
+        <main class="right-pane" aria-label="Forensic analysis results">
+            <nav class="tab-bar" role="tablist">
+                <button type="button" class="tab-btn active" role="tab" data-tab="overview" aria-selected="true">
+                    <span>OVERVIEW &amp; IOCS</span>
+                    <span class="tab-count" id="tabCountOverview">0</span>
+                </button>
+                <button type="button" class="tab-btn" role="tab" data-tab="routing" aria-selected="false">
+                    <span>ROUTING &amp; IP GEO</span>
+                    <span class="tab-count" id="tabCountRouting">0</span>
+                </button>
+                <button type="button" class="tab-btn" role="tab" data-tab="dns" aria-selected="false">
+                    <span>DNS &amp; AUTH</span>
+                    <span class="tab-count" id="tabCountDns">--</span>
+                </button>
+                <button type="button" class="tab-btn" role="tab" data-tab="mime" aria-selected="false">
+                    <span>MIME &amp; HTML</span>
+                    <span class="tab-count" id="tabCountMime">0</span>
+                </button>
+                <button type="button" class="tab-btn" role="tab" data-tab="links" aria-selected="false">
+                    <span>LINKS &amp; ATTACHMENTS</span>
+                    <span class="tab-count" id="tabCountLinks">0</span>
+                </button>
+                <button type="button" class="tab-btn" role="tab" data-tab="timeline" aria-selected="false">
+                    <span>TIMELINE</span>
+                    <span class="tab-count" id="tabCountTimeline">0</span>
+                </button>
+                <button type="button" class="tab-btn" role="tab" data-tab="graph" aria-selected="false">
+                    <span>IOC GRAPH</span>
+                    <span class="tab-count" id="tabCountGraph">0</span>
+                </button>
+                <button type="button" class="tab-btn" role="tab" data-tab="cases" aria-selected="false">
+                    <span>CASES</span>
+                    <span class="tab-count" id="tabCountCases">0</span>
+                </button>
+                <button type="button" class="tab-btn" role="tab" data-tab="export" aria-selected="false">
+                    <span>EXPORT</span>
+                </button>
+                <button type="button" class="tab-btn" role="tab" data-tab="campaign" id="tabBtnCampaign" aria-selected="false" hidden>
+                    <span>CAMPAIGN</span>
+                    <span class="tab-count" id="tabCountCampaign">0</span>
+                </button>
+            </nav>
+
+            <div class="tab-scroll">
+                <!-- STANDBY STATE (for analysis tabs when no artifact is loaded yet) -->
+                <div class="standby" id="emptyState">
+                    <div class="standby-inner">
+                        <div class="standby-tag">[ ENGINE IDLE // AWAITING .EML ARTIFACT ]</div>
+                        <div class="standby-hint">
+                            Drop single or multiple .eml files or paste raw RFC 5322 content on the left to start forensic analysis.
+                            Switch to <b>CASES</b> anytime to review persisted local investigations, or toggle <b>AIR-GAPPED</b> mode in the top bar for strict zero-egress static analysis.
+                        </div>
+                    </div>
+                </div>
+
+                <div id="resultsSection" hidden>
+                    <!-- TAB 1: OVERVIEW & IOCS -->
+                    <section class="tab-panel" id="panel-overview" role="tabpanel">
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">AUTOMATED RISK ASSESSMENT &amp; CONFIDENCE SEPARATION</span>
+                                <span class="sec-meta mono" id="intelStatusMeta">VT:OFF · ABUSEIPDB:OFF</span>
+                            </div>
+                            <div class="verdict-grid">
+                                <div class="score-cell">
+                                    <div class="score-num" id="riskBigNum">0</div>
+                                    <div class="score-scale" id="riskScaleText">0 / 100 · LOW</div>
+                                    <div class="score-bar"><div id="riskBarFill"></div></div>
+                                    <div class="mono muted" id="confidenceLine">CONF: --</div>
+                                </div>
+                                <div class="verdict-cell">
+                                    <div class="verdict-row" id="verdictBadgesRow"></div>
+                                    <div class="summary-text" id="socVerdictText"></div>
+                                    <div class="note-line mono" id="confidenceRationaleText"></div>
+                                    <div class="mitre-list" id="mitreContainer"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="grid-2">
+                            <div class="section">
+                                <div class="sec-head">
+                                    <span class="sec-title">6-CATEGORY SCORE DISTRIBUTION</span>
+                                    <span class="sec-meta mono" id="categoryTotalMeta">6 DOMAINS</span>
+                                </div>
+                                <div class="sec-body" id="categoryBarsContainer"></div>
+                            </div>
+
+                            <div class="section">
+                                <div class="sec-head">
+                                    <span class="sec-title">EVIDENCE CORRELATION CLUSTERS</span>
+                                    <span class="sec-meta mono" id="correlationCountMeta">0 CLUSTERS</span>
+                                </div>
+                                <div class="sec-body" id="correlationsContainer"></div>
+                            </div>
+                        </div>
+
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">STANDARDIZED FORENSIC FINDINGS (HOVER TO HIGHLIGHT RAW HEADER LINE)</span>
+                                <span class="sec-meta mono" id="findingsCountMeta">0 FINDINGS</span>
+                            </div>
+                            <div class="sec-body flush" id="findingsContainer"></div>
+                        </div>
+
+                        <div class="grid-2">
+                            <div class="section">
+                                <div class="sec-head">
+                                    <span class="sec-title">SCORE BREAKDOWN (DIMINISHING RETURNS AUDIT)</span>
+                                    <span class="sec-meta mono" id="breakdownCountMeta">0 ENTRIES</span>
+                                </div>
+                                <div class="sec-body flush table-wrap">
+                                    <table class="soc">
+                                        <thead>
+                                        <tr>
+                                            <th>ID</th>
+                                            <th>CATEGORY</th>
+                                            <th>SIGNAL</th>
+                                            <th>RAW</th>
+                                            <th>APPLIED</th>
+                                            <th>RATIONALE</th>
+                                        </tr>
+                                        </thead>
+                                        <tbody id="scoreBreakdownBody"></tbody>
+                                    </table>
+                                </div>
+                            </div>
+
+                            <div class="section">
+                                <div class="sec-head">
+                                    <span class="sec-title">MESSAGE ENVELOPE &amp; EXTRACTED IOC SUMMARY</span>
+                                    <span class="sec-meta mono" id="envelopeTimestamp"></span>
+                                </div>
+                                <div class="sec-body flush">
+                                    <table class="kv">
+                                        <tbody id="envelopeTableBody"></tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- TAB 2: ROUTING & IP GEO -->
+                    <section class="tab-panel" id="panel-routing" role="tabpanel" hidden>
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">DELIVERY HOP CHAIN (ORIGIN → RECIPIENT)</span>
+                                <span class="sec-meta mono" id="routingChainMeta">0 HOPS</span>
+                            </div>
+                            <div class="hop-chain" id="hopChainContainer"></div>
+                        </div>
+
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">ORDERED IP ADDRESSES</span>
+                                <span class="sec-meta mono" id="routingIpCount">0 IPS</span>
+                            </div>
+                            <div class="sec-body mono" id="ipChainStrip"></div>
+                        </div>
+
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">RECEIVED HOPS · PTR · GEOIP · SPAMHAUS · VT · ABUSEIPDB</span>
+                                <span class="sec-meta mono" id="routingHopCount">0 HOPS</span>
+                            </div>
+                            <div class="sec-body flush table-wrap">
+                                <table class="soc">
+                                    <thead>
+                                    <tr>
+                                        <th>HOP</th>
+                                        <th>IP ADDRESS</th>
+                                        <th>THREAT INTEL</th>
+                                        <th>PTR</th>
+                                        <th>GEO</th>
+                                        <th>ASN / ISP</th>
+                                        <th>SERVER (FROM → BY)</th>
+                                        <th>TIMESTAMP / DELAY</th>
+                                    </tr>
+                                    </thead>
+                                    <tbody id="receivedTableBody"></tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- TAB 3: DNS & AUTH -->
+                    <section class="tab-panel" id="panel-dns" role="tabpanel" hidden>
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">MTA HEADER AUTHENTICATION-RESULTS</span>
+                                <span class="sec-meta mono">SPF · DKIM · DMARC</span>
+                            </div>
+                            <div class="sec-body">
+                                <div class="grid-3" id="authHeaderGrid"></div>
+                            </div>
+                        </div>
+
+                        <div class="grid-2">
+                            <div class="section">
+                                <div class="sec-head">
+                                    <span class="sec-title">INDEPENDENT CRYPTOGRAPHIC DKIM VERIFICATION</span>
+                                    <span class="sec-meta mono" id="dkimCryptoMeta">0 SIGNATURES</span>
+                                </div>
+                                <div class="sec-body flush table-wrap" id="dkimCryptoContainer"></div>
+                            </div>
+
+                            <div class="section">
+                                <div class="sec-head">
+                                    <span class="sec-title">ARC CHAIN INSPECTION</span>
+                                    <span class="sec-meta mono" id="arcStatusMeta">NOT PRESENT</span>
+                                </div>
+                                <div class="sec-body" id="arcContainer"></div>
+                            </div>
+                        </div>
+
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">RDAP DOMAIN AGE VERIFICATION (FROM &amp; REPLY-TO)</span>
+                                <span class="sec-meta mono">THRESHOLD &lt; 30 DAYS</span>
+                            </div>
+                            <div class="sec-body flush table-wrap" id="rdapContainer"></div>
+                        </div>
+
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">LIVE DNS FORENSICS (SPF · DMARC · DKIM KEYS · MX · BIMI)</span>
+                                <span class="sec-meta mono" id="dnsTargetDomain">DOMAIN: --</span>
+                            </div>
+                            <div class="sec-body" id="liveDnsContainer"></div>
+                        </div>
+                    </section>
+
+                    <!-- TAB 4: MIME & HTML -->
+                    <section class="tab-panel" id="panel-mime" role="tabpanel" hidden>
+                        <div class="grid-2">
+                            <div class="section">
+                                <div class="sec-head">
+                                    <span class="sec-title">MIME STRUCTURE TREE</span>
+                                    <span class="sec-meta mono" id="multipartStatusMeta">SIMILARITY: N/A</span>
+                                </div>
+                                <div class="mime-tree" id="mimeTreeContainer"></div>
+                            </div>
+
+                            <div class="section">
+                                <div class="sec-head">
+                                    <span class="sec-title">HTML OBFUSCATION &amp; DANGEROUS TAGS</span>
+                                    <span class="sec-meta mono" id="htmlFindingsCount">0 FINDINGS</span>
+                                </div>
+                                <div class="sec-body flush" id="htmlFindingsContainer"></div>
+                            </div>
+                        </div>
+
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">HIDDEN TRACKING PIXELS (1x1 / DISPLAY:NONE)</span>
+                                <span class="sec-meta mono" id="pixelCountMeta">0 PIXELS</span>
+                            </div>
+                            <div class="sec-body flush table-wrap" id="pixelsContainer"></div>
+                        </div>
+
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">SANDBOXED HTML VISUAL PREVIEW (&lt;iframe sandbox=""&gt; · ZERO SCRIPTS / ZERO REMOTE FETCH)</span>
+                                <button type="button" class="btn-mini" id="toggleHighlightLinksBtn">HIGHLIGHT LINKS &amp; TRACKERS: OFF</button>
+                            </div>
+                            <div class="preview-wrap" id="previewFrameWrap">
+                                <iframe id="sandboxedPreviewFrame" sandbox="" title="Sandboxed email HTML preview"></iframe>
+                            </div>
+                            <div class="empty" id="noHtmlPreviewMsg" hidden>No text/html body present in this artifact.</div>
+                        </div>
+                    </section>
+
+                    <!-- TAB 5: LINKS & ATTACHMENTS -->
+                    <section class="tab-panel" id="panel-links" role="tabpanel" hidden>
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">EXTRACTED URLS (DEFANGED · ANCHOR MISMATCH · URLHAUS · SSRF-SAFE TRACE)</span>
+                                <span class="sec-meta mono" id="linksCountMeta">0 LINKS</span>
+                            </div>
+                            <div class="sec-body flush table-wrap" id="linksContainer"></div>
+                        </div>
+
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">QUISHING DETECTOR (ZXING QR CODE DECODER)</span>
+                                <span class="sec-meta mono" id="qrCountMeta">0 QR CODES</span>
+                            </div>
+                            <div class="sec-body flush table-wrap" id="qrContainer"></div>
+                        </div>
+
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">MIME ATTACHMENTS (SHA-256 · RTLO · ZIP GUARD · VIRUSTOTAL · URLHAUS)</span>
+                                <span class="sec-meta mono" id="attachmentsCountMeta">0 ATTACHMENTS</span>
+                            </div>
+                            <div class="sec-body flush table-wrap" id="attachmentsContainer"></div>
+                        </div>
+                    </section>
+
+                    <!-- TAB 6: FORENSIC TIMELINE -->
+                    <section class="tab-panel" id="panel-timeline" role="tabpanel" hidden>
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">CHRONOLOGICAL FORENSIC TIMELINE (REPORTED VS EVENT VS EXTERNAL LOOKUP VS ANALYSIS)</span>
+                                <span class="sec-meta mono" id="timelineCountMeta">0 EVENTS</span>
+                            </div>
+                            <div class="sec-body flush timeline" id="timelineContainer"></div>
+                        </div>
+                    </section>
+
+                    <!-- TAB 7: IOC RELATIONSHIP GRAPH -->
+                    <section class="tab-panel" id="panel-graph" role="tabpanel" hidden>
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">IOC RELATIONSHIP GRAPH (EMAIL · DOMAINS · IPS · ASNS · URLS · ATTACHMENTS · HASHES)</span>
+                                <div class="toolbar-group">
+                                    <span class="sec-meta mono" id="iocGraphMeta">0 NODES · 0 EDGES</span>
+                                    <button type="button" class="btn-mini" id="resetGraphZoomBtn">RESET VIEW</button>
+                                </div>
+                            </div>
+                            <div class="graph-wrap" id="iocGraphWrap">
+                                <svg id="iocGraphSvg" viewBox="0 0 1000 560" preserveAspectRatio="xMidYMid meet"></svg>
+                                <div class="graph-tip" id="iocGraphTip" hidden></div>
+                            </div>
+                            <div class="graph-legend">
+                                <span style="color:#4C8DFF">EMAIL</span>
+                                <span style="color:#B59CFF">DOMAIN</span>
+                                <span style="color:#E8C547">IP</span>
+                                <span style="color:#7FB4FF">ASN</span>
+                                <span style="color:#FF8A3D">URL</span>
+                                <span style="color:#4FC38A">ATTACHMENT</span>
+                                <span style="color:#A9B1BE">HASH</span>
+                                <span class="dim" style="margin-left:auto">DRAG TO PAN · WHEEL TO ZOOM · CLICK NODE TO COPY</span>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- TAB 9: EXPORT -->
+                    <section class="tab-panel" id="panel-export" role="tabpanel" hidden>
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">FORENSIC ARTIFACT EXPORTS (BACKEND-GENERATED)</span>
+                                <span class="sec-meta mono" id="exportCaseMeta">NO ARTIFACT</span>
+                            </div>
+                            <div class="sec-body">
+                                <div class="export-grid" id="exportCardsGrid"></div>
+                            </div>
+                        </div>
+                        <div class="section" id="exportPreviewSection" hidden>
+                            <div class="sec-head">
+                                <span class="sec-title" id="exportPreviewTitle">EXPORT PREVIEW</span>
+                                <button type="button" class="btn-mini" id="copyExportPreviewBtn">COPY CONTENT</button>
+                            </div>
+                            <pre class="code" id="exportPreviewCode"></pre>
+                        </div>
+                    </section>
+
+                    <!-- TAB 10: CAMPAIGN CORRELATION (BATCH UPLOAD) -->
+                    <section class="tab-panel" id="panel-campaign" role="tabpanel" hidden>
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">BATCH ARTIFACT QUEUE (CLICK ROW TO INSPECT ARTIFACT)</span>
+                                <span class="sec-meta mono" id="batchSummaryMeta">0 FILES</span>
+                            </div>
+                            <div class="sec-body flush table-wrap" id="batchFilesContainer"></div>
+                        </div>
+
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">CAMPAIGN CORRELATION — SHARED INDICATORS ACROSS FILES</span>
+                                <span class="sec-meta mono" id="campaignStatusBadge">NO CORRELATION</span>
+                            </div>
+                            <div class="sec-body" id="campaignCorrelationContainer"></div>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- TAB 8: CASES (ALWAYS ACCESSIBLE EVEN BEFORE ANALYZING AN EML) -->
+                <section class="tab-panel" id="panel-cases" role="tabpanel" hidden>
+                    <div class="case-layout">
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">PERSISTENT FORENSIC CASES (DOUBLE-CLICK ROW TO REOPEN)</span>
+                                <button type="button" class="btn-mini" id="refreshCasesBtn">REFRESH</button>
+                            </div>
+                            <div class="sec-body flush table-wrap" id="casesListContainer"></div>
+                        </div>
+
+                        <div class="section" id="caseDetailSection">
+                            <div class="sec-head">
+                                <span class="sec-title" id="caseDetailTitle">CASE TRIAGE &amp; ANALYST WORKFLOW</span>
+                                <div class="toolbar-group">
+                                    <button type="button" class="btn-mini btn-accent" id="openCaseAnalysisBtn" disabled>OPEN ANALYSIS</button>
+                                    <button type="button" class="btn-mini" id="exportCaseJsonBtn" disabled>EXPORT JSON</button>
+                                    <button type="button" class="btn-mini btn-danger" id="deleteCaseBtn" disabled>DELETE</button>
+                                </div>
+                            </div>
+                            <div class="sec-body" id="caseDetailBody">
+                                <div class="empty">Select a case on the left or analyze an .eml file to create one automatically.</div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            </div>
+        </main>
+    </div>
+</div>
+
+<!-- SETTINGS MODAL (LOCAL THREAT INTEL API KEYS) -->
+<div class="modal-backdrop" id="settingsModal" hidden role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-box">
+        <div class="sec-head">
+            <span class="sec-title" id="settingsModalTitle">SETTINGS // LOCAL THREAT INTEL CONFIGURATION</span>
+            <button type="button" class="btn-mini" id="closeSettingsTopBtn">CLOSE</button>
+        </div>
+        <div class="modal-body">
+            <div class="modal-info mono">
+                STORAGE PATH: <span class="muted" id="settingsDataDir">~/EML-Forensics-Data</span>
+            </div>
+
+            <div class="key-block">
+                <div class="key-head">
+                    <span class="sec-title">VIRUSTOTAL API KEY (VT_API_KEY)</span>
+                    <div class="toolbar-group">
+                        <span class="mono dim" id="vtMaskedInfo"></span>
+                        <span class="badge st-na" id="vtStatusBadge">NOT SET</span>
+                    </div>
+                </div>
+                <div class="key-input-row">
+                    <input type="password" id="vtApiKeyInput" autocomplete="off" placeholder="Enter VirusTotal v3 API key (leave blank to keep current)">
+                    <button type="button" class="btn-mini btn-danger" id="clearVtKeyBtn">CLEAR</button>
+                </div>
+            </div>
+
+            <div class="key-block">
+                <div class="key-head">
+                    <span class="sec-title">ABUSEIPDB API KEY (ABUSEIPDB_API_KEY)</span>
+                    <div class="toolbar-group">
+                        <span class="mono dim" id="abuseMaskedInfo"></span>
+                        <span class="badge st-na" id="abuseStatusBadge">NOT SET</span>
+                    </div>
+                </div>
+                <div class="key-input-row">
+                    <input type="password" id="abuseApiKeyInput" autocomplete="off" placeholder="Enter AbuseIPDB v2 API key (leave blank to keep current)">
+                    <button type="button" class="btn-mini btn-danger" id="clearAbuseKeyBtn">CLEAR</button>
+                </div>
+            </div>
+
+            <div class="note-line mono">
+                Keys are stored locally in config.json and take effect immediately on the next analysis without restarting the application.
+            </div>
+        </div>
+        <div class="modal-foot">
+            <button type="button" class="btn" id="closeSettingsBtn">CANCEL</button>
+            <button type="button" class="btn btn-accent" id="saveSettingsBtn">SAVE KEYS</button>
+        </div>
+    </div>
+</div>
+
+<!-- EXIT APP CONFIRMATION MODAL -->
+<div class="modal-backdrop" id="shutdownModal" hidden role="dialog" aria-modal="true" aria-labelledby="shutdownModalTitle">
+    <div class="modal-box modal-box-sm">
+        <div class="sec-head">
+            <span class="sec-title" id="shutdownModalTitle">CONFIRM ENGINE SHUTDOWN</span>
+        </div>
+        <div class="modal-body">
+            <p style="margin:0 0 8px 0;">Shut down the local <b>EML.FORENSICS</b> background server on <span class="mono">127.0.0.1:8080</span>?</p>
+            <div class="note-line mono">All analyzed cases, full forensic reports, and API settings remain persisted in ~/EML-Forensics-Data.</div>
+        </div>
+        <div class="modal-foot">
+            <button type="button" class="btn" id="cancelShutdownBtn">CANCEL</button>
+            <button type="button" class="btn btn-danger-solid" id="confirmShutdownBtn">EXIT APP</button>
+        </div>
+    </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+<script src="/app.js?v=2.2"></script>
+</body>
+</html>

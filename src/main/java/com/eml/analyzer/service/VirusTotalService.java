@@ -1,0 +1,159 @@
+package com.eml.analyzer.service;
+
+import com.eml.analyzer.integration.LookupStatus;
+import com.eml.analyzer.model.VirusTotalResult;
+import com.eml.analyzer.util.IpAddressUtils;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+
+@Service
+public class VirusTotalService {
+
+    private static final int FREE_TIER_MAX_PER_MIN = 4;
+    private static final long WINDOW_MS = 60_000L;
+
+    private final String staticApiKey;
+    private final LocalConfigService configService;
+    private final ObjectMapper objectMapper;
+    private final HttpClient httpClient;
+    private final Map<String, VirusTotalResult> cache = new ConcurrentHashMap<>();
+    private final Deque<Long> requestTimestamps = new ArrayDeque<>();
+    private volatile String lastObservedKey = "";
+
+    @Autowired
+    public VirusTotalService(LocalConfigService configService, ObjectMapper objectMapper) {
+        this.configService = configService;
+        this.staticApiKey = "";
+        this.objectMapper = objectMapper;
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(2500))
+                .build();
+    }
+
+    public VirusTotalService(String apiKey, ObjectMapper objectMapper) {
+        this.configService = null;
+        this.staticApiKey = apiKey != null ? apiKey.trim() : "";
+        this.objectMapper = objectMapper;
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(2500))
+                .build();
+    }
+
+    private String resolveApiKey() {
+        String key = configService != null ? configService.getVtApiKey() : staticApiKey;
+        String normalized = key != null ? key.trim() : "";
+        if (!Objects.equals(lastObservedKey, normalized)) {
+            lastObservedKey = normalized;
+            cache.clear();
+        }
+        return normalized;
+    }
+
+    public boolean isEnabled() {
+        return !resolveApiKey().isBlank();
+    }
+
+    public VirusTotalResult checkIp(String ip, boolean airGapped) {
+        String activeKey = resolveApiKey();
+        if (activeKey.isBlank()) return VirusTotalResult.disabled("ip", ip);
+        if (airGapped) return VirusTotalResult.skipped("ip", ip, LookupStatus.AIR_GAPPED, "Air-gapped mode active");
+        if (ip == null || ip.isBlank() || IpAddressUtils.isInternalIpv4(ip) || IpAddressUtils.isInternalIpv6(ip)) {
+            return VirusTotalResult.skipped("ip", ip, LookupStatus.NOT_APPLICABLE, "Private/loopback IP skipped");
+        }
+
+        String cacheKey = "ip:" + ip;
+        VirusTotalResult cached = cache.get(cacheKey);
+        if (cached != null) return cached;
+
+        if (!tryAcquireRateSlot()) {
+            return VirusTotalResult.skipped("ip", ip, LookupStatus.RATE_LIMITED, "Free-tier rate limit (4 req/min) reached");
+        }
+
+        VirusTotalResult result = executeLookup(activeKey, "ip", ip,
+                "https://www.virustotal.com/api/v3/ip_addresses/" + ip,
+                "https://www.virustotal.com/gui/ip-address/" + ip);
+        cache.put(cacheKey, result);
+        return result;
+    }
+
+    public VirusTotalResult checkFileHash(String sha256, boolean airGapped) {
+        String activeKey = resolveApiKey();
+        if (activeKey.isBlank()) return VirusTotalResult.disabled("file", sha256);
+        if (airGapped) return VirusTotalResult.skipped("file", sha256, LookupStatus.AIR_GAPPED, "Air-gapped mode active");
+        if (sha256 == null || sha256.isBlank()) {
+            return VirusTotalResult.skipped("file", sha256, LookupStatus.NOT_APPLICABLE, "Empty SHA-256 hash");
+        }
+
+        String cacheKey = "file:" + sha256.toLowerCase();
+        VirusTotalResult cached = cache.get(cacheKey);
+        if (cached != null) return cached;
+
+        if (!tryAcquireRateSlot()) {
+            return VirusTotalResult.skipped("file", sha256, LookupStatus.RATE_LIMITED, "Free-tier rate limit (4 req/min) reached");
+        }
+
+        VirusTotalResult result = executeLookup(activeKey, "file", sha256,
+                "https://www.virustotal.com/api/v3/files/" + sha256,
+                "https://www.virustotal.com/gui/file/" + sha256);
+        cache.put(cacheKey, result);
+        return result;
+    }
+
+    private VirusTotalResult executeLookup(String activeKey, String type, String target, String apiUrl, String guiUrl) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(apiUrl))
+                    .timeout(Duration.ofMillis(3500))
+                    .header("x-apikey", activeKey)
+                    .header("Accept", "application/json")
+                    .GET()
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 404) {
+                return new VirusTotalResult(true, true, false, LookupStatus.NO_RESULT, type, target, 0, 0, 0, 0, 0, guiUrl, "Not observed in VirusTotal");
+            }
+            if (response.statusCode() == 429) {
+                return new VirusTotalResult(true, true, false, LookupStatus.RATE_LIMITED, type, target, 0, 0, 0, 0, 0, guiUrl, "VirusTotal API quota exceeded (HTTP 429)");
+            }
+            if (response.statusCode() == 200 && response.body() != null) {
+                JsonNode stats = objectMapper.readTree(response.body()).path("data").path("attributes").path("last_analysis_stats");
+                int malicious = stats.path("malicious").asInt(0);
+                int suspicious = stats.path("suspicious").asInt(0);
+                int harmless = stats.path("harmless").asInt(0);
+                int undetected = stats.path("undetected").asInt(0);
+                int timeout = stats.path("timeout").asInt(0);
+                int total = malicious + suspicious + harmless + undetected + timeout;
+                LookupStatus status = malicious > 0 ? LookupStatus.MALICIOUS
+                        : (suspicious > 0 ? LookupStatus.SUSPICIOUS : LookupStatus.CLEAN);
+                return new VirusTotalResult(true, true, true, status, type, target, malicious, suspicious, harmless, undetected, total, guiUrl, null);
+            }
+            return new VirusTotalResult(true, true, false, LookupStatus.LOOKUP_FAILED, type, target, 0, 0, 0, 0, 0, guiUrl, "HTTP " + response.statusCode());
+        } catch (Exception e) {
+            return new VirusTotalResult(true, true, false, LookupStatus.LOOKUP_FAILED, type, target, 0, 0, 0, 0, 0, guiUrl, "Lookup error: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private synchronized boolean tryAcquireRateSlot() {
+        long now = System.currentTimeMillis();
+        while (!requestTimestamps.isEmpty() && now - requestTimestamps.peekFirst() >= WINDOW_MS) {
+            requestTimestamps.pollFirst();
+        }
+        if (requestTimestamps.size() >= FREE_TIER_MAX_PER_MIN) return false;
+        requestTimestamps.addLast(now);
+        return true;
+    }
+}
