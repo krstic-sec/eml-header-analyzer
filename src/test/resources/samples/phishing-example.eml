@@ -1,0 +1,71 @@
+Delivered-To: zaposleni@kompanija.rs
+Return-Path: <bounce-9942@mail-secure-verify.xyz>
+Received: from gw-inbound.kompanija.rs (gw-inbound.kompanija.rs [10.10.2.15])
+	by mailstore01.kompanija.rs (Dovecot) with LMTP id 6F9B1028A4
+	for <zaposleni@kompanija.rs>; Sun, 06 Dec 2026 20:15:46 +0100 (CET)
+Received: from mail-lj1-f174.google.com (mail-lj1-f174.google.com [209.85.208.174])
+	by gw-inbound.kompanija.rs (Postfix) with ESMTPS id 8A2F1C4091
+	for <zaposleni@kompanija.rs>; Sun, 06 Dec 2026 20:15:43 +0100 (CET)
+Received: from mta-02.outbound-relay.org (mta-02.outbound-relay.org [1.1.1.1])
+	by mail-lj1-f174.google.com with ESMTP id 5C82D110;
+	Sun, 06 Dec 2026 20:15:39 +0100 (CET)
+Received: from srv-47.mail-secure-verify.xyz ([185.220.101.47])
+	by mta-02.outbound-relay.org with ESMTP id 4X99B201;
+	Sun, 06 Dec 2026 20:15:35 +0100 (CET)
+Authentication-Results: gw-inbound.kompanija.rs;
+	spf=fail (gw-inbound.kompanija.rs: domain of bounce-9942@mail-secure-verify.xyz does not designate 185.220.101.47 as permitted sender) smtp.mailfrom=bounce-9942@mail-secure-verify.xyz;
+	dkim=fail (signature verification failed) header.d=microsoft.com header.s=selector1;
+	dmarc=fail (p=REJECT sp=REJECT dis=QUARANTINE) header.from=microsoft.com
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=microsoft.com;
+	s=selector1; h=From:Date:Subject:Message-ID:Content-Type:MIME-Version;
+	bh=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=;
+	b=SIMULATEDFAKEINVALIDDKIMSIGNATUREFORSOCFORENSICTESTINGONLY==
+Received-SPF: fail (gw-inbound.kompanija.rs: 185.220.101.47 is not authorized) client-ip=185.220.101.47; envelope-from=bounce-9942@mail-secure-verify.xyz;
+From: "Microsoft Account Security" <security-alert@microsoft.com>
+Reply-To: "Account Recovery Desk" <support-desk@account-recovery-help.top>
+To: zaposleni@kompanija.rs
+Subject: Re: [HITNO] Neovlascena prijava na vas Microsoft nalog - potrebna hitna verifikacija
+Date: Sun, 06 Dec 2026 20:15:30 +0100
+Message-ID: <20261206201530.9942@mail-secure-verify.xyz>
+X-Originating-IP: [185.220.101.47]
+X-Mailer: PHPMailer 6.8.1 (BulkMailPro)
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="SOC_TEST_BOUNDARY_2026"
+
+--SOC_TEST_BOUNDARY_2026
+Content-Type: multipart/alternative; boundary="SOC_ALT_2026"
+
+--SOC_ALT_2026
+Content-Type: text/plain; charset="UTF-8"
+
+Dobro jutro, saljem mesecni izvestaj o stanju kancelarijskog materijala i rasporedu sastanaka za decembar.
+--SOC_ALT_2026
+Content-Type: text/html; charset="UTF-8"
+Content-Transfer-Encoding: 7bit
+
+<html>
+<body style="font-family: Arial, sans-serif; color: #111;">
+  <h3>Microsoft Account Security Alert</h3>
+  <p>Detektovana je neobicna prijava na vas Microsoft nalog. Potvrdite identitet putem linka:</p>
+  <p><a href="https://login-verify-ms.xyz/auth/session?id=9942">https://account.microsoft.com/security/verify</a></p>
+  <p>Alternativni portal: http://cdn-portal.mail-secure-verify.xyz/reset</p>
+  <form action="https://login-verify-ms.xyz/collect" method="post">
+    <label>Unesite lozinku za brzu potvrdu:</label>
+    <input type="password" name="pwd" placeholder="Password">
+  </form>
+  <span style="font-size:0px; display:none; opacity:0;">invisible-spam-filter-evasion-padding-token</span>
+  <img src="https://track.mail-secure-verify.xyz/pixel.gif?uid=9942" width="1" height="1" style="display:none">
+  <p style="font-size:11px; color:#555;">[SIMULIRANI PHISHING TEST FAJL - BEZOPASAN PRIMER ZA SOC ANALIZU]</p>
+</body>
+</html>
+--SOC_ALT_2026--
+
+--SOC_TEST_BOUNDARY_2026
+Content-Type: text/html; name="Security_Report.pdf.html"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="Security_Report.pdf.html"
+
+PGh0bWw+PGJvZHk+PHA+W1NJTVVMSVJBQ0lKQSBQSElTSElORyBQUklMT0dBIFpBIFNPQyBURVNU
+SVJBTkpFXTwvcD48L2JvZHk+PC9odG1sPg==
+
+--SOC_TEST_BOUNDARY_2026--

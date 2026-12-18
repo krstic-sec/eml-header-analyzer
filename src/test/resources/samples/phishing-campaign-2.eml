@@ -1,0 +1,26 @@
+Delivered-To: finansije@kompanija.rs
+Return-Path: <bounce-9943@mail-secure-verify.xyz>
+Received: from gw-inbound.kompanija.rs (gw-inbound.kompanija.rs [10.10.2.15])
+	by mailstore01.kompanija.rs (Dovecot) with LMTP id 7A1B3319C2
+	for <finansije@kompanija.rs>; Sun, 06 Dec 2026 20:19:12 +0100 (CET)
+Received: from srv-47.mail-secure-verify.xyz ([185.220.101.47])
+	by gw-inbound.kompanija.rs with ESMTP id 5Y81C902;
+	Sun, 06 Dec 2026 20:19:05 +0100 (CET)
+Authentication-Results: gw-inbound.kompanija.rs;
+	spf=fail smtp.mailfrom=bounce-9943@mail-secure-verify.xyz;
+	dkim=none;
+	dmarc=fail header.from=microsoft.com
+From: "Microsoft Billing" <billing@microsoft.com>
+Reply-To: <invoices@account-recovery-help.top>
+To: finansije@kompanija.rs
+Subject: Fwd: Overdue Cloud Subscription Invoice #8841
+Date: Sun, 06 Dec 2026 20:19:00 +0100
+Message-ID: <20261206201900.9943@mail-secure-verify.xyz>
+X-Mailer: PHPMailer 6.8.1 (BulkMailPro)
+MIME-Version: 1.0
+Content-Type: text/html; charset="UTF-8"
+
+<html><body>
+<p>Molimo proverite fakturu i azurirajte karticu:</p>
+<p><a href="https://login-verify-ms.xyz/auth/session?id=9942">https://admin.microsoft.com/billing</a></p>
+</body></html>

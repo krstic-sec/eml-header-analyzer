@@ -2,17 +2,19 @@ package com.eml.analyzer.service;
 
 import com.eml.analyzer.integration.LookupStatus;
 import com.eml.analyzer.model.RdapDomainInfo;
+import com.eml.analyzer.security.BoundedHttpClientUtils;
+import com.eml.analyzer.security.SsrfSafeUrlChecker;
+import com.eml.analyzer.security.SsrfSafeUrlChecker.PinnedHttpResponse;
 import com.eml.analyzer.util.DomainUtils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
+import java.net.IDN;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -22,27 +24,44 @@ import java.time.temporal.ChronoUnit;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 @Service
 public class RdapService {
 
+    private static final Logger log = LoggerFactory.getLogger(RdapService.class);
+
+    private static final Pattern SAFE_DOMAIN_PATTERN = Pattern.compile(
+            "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+    );
+
+    private static final int MAX_CACHE_ENTRIES = 1_024;
     private final ObjectMapper objectMapper;
-    private final HttpClient httpClient;
+    private final SsrfSafeUrlChecker urlChecker;
     private final Map<String, RdapDomainInfo> cache = new ConcurrentHashMap<>();
     private final boolean liveEnabled;
 
     @Autowired
+    public RdapService(
+            ObjectMapper objectMapper,
+            SsrfSafeUrlChecker urlChecker,
+            @Value("${app.enrichment.live-enabled:true}") boolean liveEnabled
+    ) {
+        this.objectMapper = objectMapper;
+        this.urlChecker = urlChecker;
+        this.liveEnabled = liveEnabled;
+    }
+
+    public RdapService(ObjectMapper objectMapper, SsrfSafeUrlChecker urlChecker) {
+        this(objectMapper, urlChecker, true);
+    }
+
     public RdapService(ObjectMapper objectMapper) {
-        this(objectMapper, true);
+        this(objectMapper, new SsrfSafeUrlChecker(), true);
     }
 
     public RdapService(ObjectMapper objectMapper, boolean liveEnabled) {
-        this.objectMapper = objectMapper;
-        this.liveEnabled = liveEnabled;
-        this.httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofMillis(2500))
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .build();
+        this(objectMapper, new SsrfSafeUrlChecker(), liveEnabled);
     }
 
     public RdapDomainInfo lookupDomain(String sourceField, String domain, boolean airGapped) {
@@ -50,18 +69,19 @@ public class RdapService {
         if (domain == null || domain.isBlank()) {
             return new RdapDomainInfo(sourceField, null, false, false, LookupStatus.NOT_APPLICABLE, null, null, false, null, nowIso, "No domain present");
         }
-        String root = DomainUtils.extractRegistrableDomain(domain);
-        if (root == null || root.isBlank()) {
+        String extractedRoot = DomainUtils.extractRegistrableDomain(domain);
+        String asciiRoot = normalizeSafeAsciiDomain(extractedRoot);
+        if (asciiRoot == null) {
             return new RdapDomainInfo(sourceField, domain, false, false, LookupStatus.NOT_APPLICABLE, null, null, false, null, nowIso, "Invalid domain format");
         }
         if (airGapped) {
-            return new RdapDomainInfo(sourceField, root, false, false, LookupStatus.AIR_GAPPED, null, null, false, null, nowIso, "Air-gapped mode active");
+            return new RdapDomainInfo(sourceField, asciiRoot, false, false, LookupStatus.AIR_GAPPED, null, null, false, null, nowIso, "Air-gapped mode active");
         }
         if (!liveEnabled) {
-            return new RdapDomainInfo(sourceField, root, false, false, LookupStatus.DISABLED, null, null, false, null, nowIso, "Offline test mode");
+            return new RdapDomainInfo(sourceField, asciiRoot, false, false, LookupStatus.DISABLED, null, null, false, null, nowIso, "Offline test mode");
         }
 
-        RdapDomainInfo cached = cache.get(root.toLowerCase(Locale.ROOT));
+        RdapDomainInfo cached = cache.get(asciiRoot);
         if (cached != null) {
             return new RdapDomainInfo(
                     sourceField, cached.domain(), cached.queried(), cached.found(), cached.lookupStatus(),
@@ -70,24 +90,21 @@ public class RdapService {
         }
 
         try {
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create("https://rdap.org/domain/" + root.toLowerCase(Locale.ROOT)))
-                    .timeout(Duration.ofMillis(3500))
-                    .header("Accept", "application/rdap+json, application/json")
-                    .header("User-Agent", "EmailForensicsWorkbench/2.0")
-                    .GET()
-                    .build();
+            PinnedHttpResponse response = urlChecker.fetchGetSafely(
+                    "https://rdap.org/domain/" + asciiRoot,
+                    Map.of("Accept", "application/rdap+json, application/json"),
+                    BoundedHttpClientUtils.DEFAULT_MAX_API_RESPONSE_BYTES
+            );
 
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() == 404) {
-                RdapDomainInfo nf = new RdapDomainInfo(sourceField, root, true, false, LookupStatus.NO_RESULT, null, null, false, null, nowIso, "Domain not found in RDAP");
-                cache.put(root.toLowerCase(Locale.ROOT), nf);
+                RdapDomainInfo nf = new RdapDomainInfo(sourceField, asciiRoot, true, false, LookupStatus.NO_RESULT, null, null, false, null, nowIso, "Domain not found in RDAP");
+                putCacheBounded(asciiRoot, nf);
                 return nf;
             }
             if (response.statusCode() == 429) {
-                return new RdapDomainInfo(sourceField, root, true, false, LookupStatus.RATE_LIMITED, null, null, false, null, nowIso, "RDAP rate limited (HTTP 429)");
+                return new RdapDomainInfo(sourceField, asciiRoot, true, false, LookupStatus.RATE_LIMITED, null, null, false, null, nowIso, "RDAP rate limited (HTTP 429)");
             }
-            if (response.statusCode() == 200 && response.body() != null) {
+            if (response.statusCode() == 200 && response.body() != null && !response.body().isBlank()) {
                 JsonNode json = objectMapper.readTree(response.body());
                 String regDateStr = null;
                 JsonNode events = json.path("events");
@@ -106,18 +123,40 @@ public class RdapService {
                         : (newlyRegistered ? LookupStatus.SUSPICIOUS : LookupStatus.CLEAN);
 
                 RdapDomainInfo info = new RdapDomainInfo(
-                        sourceField, root, true, regDateStr != null, status,
+                        sourceField, asciiRoot, true, regDateStr != null, status,
                         regDateStr, ageDays, newlyRegistered, registrar, nowIso,
                         regDateStr == null ? "Registration event omitted by registry RDAP response" : null
                 );
-                cache.put(root.toLowerCase(Locale.ROOT), info);
+                putCacheBounded(asciiRoot, info);
                 return info;
             }
-            RdapDomainInfo err = new RdapDomainInfo(sourceField, root, true, false, LookupStatus.LOOKUP_FAILED, null, null, false, null, nowIso, "RDAP HTTP " + response.statusCode());
-            cache.put(root.toLowerCase(Locale.ROOT), err);
+            RdapDomainInfo err = new RdapDomainInfo(sourceField, asciiRoot, true, false, LookupStatus.LOOKUP_FAILED, null, null, false, null, nowIso, "RDAP HTTP " + response.statusCode());
+            putCacheBounded(asciiRoot, err);
             return err;
+        } catch (SecurityException se) {
+            log.warn("RDAP redirect blocked by SSRF guard for domain {}: {}", asciiRoot, se.getMessage());
+            return new RdapDomainInfo(sourceField, asciiRoot, true, false, LookupStatus.LOOKUP_FAILED, null, null, false, null, nowIso, "RDAP redirect blocked by SSRF policy");
         } catch (Exception e) {
-            return new RdapDomainInfo(sourceField, root, true, false, LookupStatus.LOOKUP_FAILED, null, null, false, null, nowIso, "RDAP lookup failed: " + e.getClass().getSimpleName());
+            log.debug("RDAP lookup failed for {}: {}", asciiRoot, e.toString());
+            return new RdapDomainInfo(sourceField, asciiRoot, true, false, LookupStatus.LOOKUP_FAILED, null, null, false, null, nowIso, "RDAP lookup failed: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void putCacheBounded(String key, RdapDomainInfo val) {
+        if (cache.size() >= MAX_CACHE_ENTRIES) cache.clear();
+        cache.put(key, val);
+    }
+
+    private static String normalizeSafeAsciiDomain(String rawDomain) {
+        if (rawDomain == null || rawDomain.isBlank() || rawDomain.length() > 253) return null;
+        try {
+            String ascii = IDN.toASCII(rawDomain.trim(), IDN.ALLOW_UNASSIGNED).toLowerCase(Locale.ROOT);
+            if (ascii.length() > 253 || !SAFE_DOMAIN_PATTERN.matcher(ascii).matches()) {
+                return null;
+            }
+            return ascii;
+        } catch (Exception e) {
+            return null;
         }
     }
 

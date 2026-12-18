@@ -2,6 +2,8 @@ package com.eml.analyzer.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -18,6 +20,8 @@ import java.nio.file.StandardCopyOption;
  */
 @Service
 public class LocalConfigService {
+
+    private static final Logger log = LoggerFactory.getLogger(LocalConfigService.class);
 
     public record StoredConfig(String vtApiKey, String abuseIpDbApiKey) {}
 
@@ -126,7 +130,7 @@ public class LocalConfigService {
                 !effAbuse.isBlank(),
                 abuseSrc,
                 maskKey(effAbuse),
-                dataDirectory
+                redactHomePath(dataDirectory)
         );
     }
 
@@ -150,6 +154,7 @@ public class LocalConfigService {
                     c.abuseIpDbApiKey() != null ? c.abuseIpDbApiKey().trim() : ""
             );
         } catch (IOException e) {
+            log.warn("Failed to read config.json, falling back to empty stored keys: {}", e.toString());
             return new StoredConfig("", "");
         }
     }
@@ -158,14 +163,35 @@ public class LocalConfigService {
         Path tmp = configFile.resolveSibling(configFile.getFileName().toString() + ".tmp");
         try {
             mapper.writeValue(tmp.toFile(), cfg);
-            Files.move(tmp, configFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException e) {
             try {
+                Files.move(tmp, configFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException atomicEx) {
                 Files.move(tmp, configFile, StandardCopyOption.REPLACE_EXISTING);
-            } catch (IOException ex) {
-                throw new IllegalStateException("Failed to write config.json", ex);
+            }
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to write config.json", ex);
+        } finally {
+            try {
+                Files.deleteIfExists(tmp);
+            } catch (IOException cleanupEx) {
+                log.debug("Failed to clean temporary config file {}: {}", tmp.getFileName(), cleanupEx.toString());
             }
         }
+    }
+
+    private static String redactHomePath(String rawPath) {
+        if (rawPath == null || rawPath.isBlank()) return "~/EML-Forensics-Data";
+        String userHome = System.getProperty("user.home");
+        if (userHome != null && !userHome.isBlank()) {
+            Path homeNorm = Path.of(userHome).toAbsolutePath().normalize();
+            Path targetNorm = Path.of(rawPath).toAbsolutePath().normalize();
+            if (targetNorm.startsWith(homeNorm)) {
+                Path rel = homeNorm.relativize(targetNorm);
+                String relStr = rel.toString().replace('\\', '/');
+                return relStr.isEmpty() ? "~" : ("~/" + relStr);
+            }
+        }
+        return rawPath;
     }
 
     private static String clean(String propVal, String envFallback) {

@@ -2,10 +2,14 @@ package com.eml.analyzer.controller;
 
 import com.eml.analyzer.model.AnalysisResult;
 import com.eml.analyzer.model.BatchCorrelationResult;
+import com.eml.analyzer.model.OriginalArtifact;
 import com.eml.analyzer.model.RawHeaderRequest;
 import com.eml.analyzer.model.RedirectTraceResult;
+import com.eml.analyzer.security.AnalysisResourceCoordinator;
 import com.eml.analyzer.security.FilenameSanitizer;
 import com.eml.analyzer.security.SsrfSafeUrlChecker;
+import com.eml.analyzer.security.UploadSecurityValidator;
+import com.eml.analyzer.security.UploadSecurityValidator.ValidatedUpload;
 import com.eml.analyzer.service.BatchCorrelationService;
 import com.eml.analyzer.service.EmlHeaderParserService;
 import com.eml.analyzer.service.PiiRedactionService;
@@ -35,17 +39,23 @@ public class AnalysisController {
     private final BatchCorrelationService batchService;
     private final SsrfSafeUrlChecker urlChecker;
     private final PiiRedactionService piiRedactionService;
+    private final UploadSecurityValidator uploadValidator;
+    private final AnalysisResourceCoordinator resourceCoordinator;
 
     public AnalysisController(
             EmlHeaderParserService parserService,
             BatchCorrelationService batchService,
             SsrfSafeUrlChecker urlChecker,
-            PiiRedactionService piiRedactionService
+            PiiRedactionService piiRedactionService,
+            UploadSecurityValidator uploadValidator,
+            AnalysisResourceCoordinator resourceCoordinator
     ) {
         this.parserService = parserService;
         this.batchService = batchService;
         this.urlChecker = urlChecker;
         this.piiRedactionService = piiRedactionService;
+        this.uploadValidator = uploadValidator;
+        this.resourceCoordinator = resourceCoordinator;
     }
 
     public record RedirectCheckRequest(String url, Boolean airGapped) {}
@@ -56,12 +66,8 @@ public class AnalysisController {
             @RequestParam(value = "airGapped", defaultValue = "false") boolean airGapped,
             @RequestParam(value = "redactPii", defaultValue = "false") boolean redactPii
     ) throws IOException {
-        if (file == null || file.isEmpty()) {
-            throw new IllegalArgumentException("Uploaded .eml file is empty.");
-        }
-        String content = new String(file.getBytes(), StandardCharsets.UTF_8);
-        String safeName = FilenameSanitizer.sanitizeDownloadName(file.getOriginalFilename(), "uploaded.eml");
-        AnalysisResult res = parserService.analyze(content, safeName, airGapped);
+        ValidatedUpload up = uploadValidator.validateAndReadFile(file, "uploaded.eml");
+        AnalysisResult res = parserService.analyze(up.originalArtifact(), airGapped);
         return ResponseEntity.ok(redactPii ? piiRedactionService.redact(res) : res);
     }
 
@@ -70,22 +76,35 @@ public class AnalysisController {
             @RequestParam("files") MultipartFile[] files,
             @RequestParam(value = "airGapped", defaultValue = "false") boolean airGapped,
             @RequestParam(value = "redactPii", defaultValue = "false") boolean redactPii
-    ) throws IOException {
+    ) {
         if (files == null || files.length == 0) {
             throw new IllegalArgumentException("No files provided for batch analysis.");
         }
-        List<AnalysisResult> results = new ArrayList<>();
-        for (MultipartFile file : files) {
-            if (file == null || file.isEmpty()) continue;
-            String content = new String(file.getBytes(), StandardCharsets.UTF_8);
-            String safeName = FilenameSanitizer.sanitizeDownloadName(file.getOriginalFilename(), "batch-item.eml");
-            AnalysisResult res = parserService.analyze(content, safeName, airGapped);
-            results.add(redactPii ? piiRedactionService.redact(res) : res);
+        if (files.length > UploadSecurityValidator.MAX_BATCH_FILES) {
+            throw new IllegalArgumentException(
+                    "Batch upload exceeds maximum of " + UploadSecurityValidator.MAX_BATCH_FILES + " files.");
         }
-        if (results.isEmpty()) {
-            throw new IllegalArgumentException("All uploaded files are empty.");
-        }
-        return ResponseEntity.ok(batchService.correlate(results));
+        return resourceCoordinator.executeBatchBounded(() -> {
+            long batchDeadline = resourceCoordinator.newBatchDeadlineNanos();
+            long totalBytes = 0L;
+            List<AnalysisResult> results = new ArrayList<>();
+            for (int idx = 0; idx < files.length; idx++) {
+                MultipartFile file = files[idx];
+                if (file == null || file.isEmpty()) continue;
+                resourceCoordinator.checkBatchBudget(batchDeadline, results.size(), files.length);
+                ValidatedUpload up = uploadValidator.validateAndReadFile(file, "batch-item.eml");
+                totalBytes += up.sizeBytes();
+                if (totalBytes > UploadSecurityValidator.MAX_BATCH_TOTAL_BYTES) {
+                    throw new IllegalArgumentException("Cumulative batch upload size exceeds the 75 MB maximum limit.");
+                }
+                AnalysisResult res = parserService.analyze(up.originalArtifact(), airGapped);
+                results.add(redactPii ? piiRedactionService.redact(res) : res);
+            }
+            if (results.isEmpty()) {
+                throw new IllegalArgumentException("All uploaded files are empty.");
+            }
+            return ResponseEntity.ok(batchService.correlate(results));
+        });
     }
 
     @PostMapping(value = "/analyze/raw", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -93,8 +112,12 @@ public class AnalysisController {
         if (request == null || request.rawHeaders() == null || request.rawHeaders().isBlank()) {
             throw new IllegalArgumentException("Raw headers or .eml text cannot be empty.");
         }
+        String validatedContent = uploadValidator.validateRawText(request.rawHeaders());
         String safeName = FilenameSanitizer.sanitizeDownloadName(request.sourceName(), "raw-headers.eml");
-        AnalysisResult res = parserService.analyze(request.rawHeaders(), safeName, Boolean.TRUE.equals(request.airGapped()));
+        AnalysisResult res = parserService.analyze(
+                OriginalArtifact.fromRawText(validatedContent, safeName),
+                Boolean.TRUE.equals(request.airGapped())
+        );
         return ResponseEntity.ok(Boolean.TRUE.equals(request.redactPii()) ? piiRedactionService.redact(res) : res);
     }
 
@@ -111,7 +134,11 @@ public class AnalysisController {
         if (req == null || req.url() == null || req.url().isBlank()) {
             throw new IllegalArgumentException("Target URL is required.");
         }
-        return ResponseEntity.ok(urlChecker.traceRedirects(req.url(), Boolean.TRUE.equals(req.airGapped())));
+        if (req.url().length() > 4096) {
+            throw new IllegalArgumentException("Target URL exceeds maximum permitted length (4096 characters).");
+        }
+        return resourceCoordinator.executeAnalysisBounded(() ->
+                ResponseEntity.ok(urlChecker.traceRedirects(req.url(), Boolean.TRUE.equals(req.airGapped()))));
     }
 
     @PostMapping(value = "/export/markdown", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -158,8 +185,12 @@ public class AnalysisController {
         if (request == null || request.rawHeaders() == null || request.rawHeaders().isBlank()) {
             throw new IllegalArgumentException("No email content provided for export.");
         }
+        String validatedContent = uploadValidator.validateRawText(request.rawHeaders());
         String safeName = FilenameSanitizer.sanitizeDownloadName(request.sourceName(), "email-report.eml");
-        AnalysisResult res = parserService.analyze(request.rawHeaders(), safeName, Boolean.TRUE.equals(request.airGapped()));
+        AnalysisResult res = parserService.analyze(
+                OriginalArtifact.fromRawText(validatedContent, safeName),
+                Boolean.TRUE.equals(request.airGapped())
+        );
         return Boolean.TRUE.equals(request.redactPii()) ? piiRedactionService.redact(res) : res;
     }
 

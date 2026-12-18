@@ -1,0 +1,12 @@
+target/
+data/
+EML-Forensics-Data/
+EML-Forensics-App/
+config.json
+*.jar
+*.exe
+*.msi
+*.lnk
+.git/
+.idea/
+.vscode/

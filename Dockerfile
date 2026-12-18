@@ -10,16 +10,18 @@ RUN mvn -B clean package -DskipTests
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
 
-# Create non-root SOC service user
-RUN addgroup -S soc && adduser -S soc -G soc
+# Create non-root SOC service user and persistent data volume directory
+RUN addgroup -S soc && adduser -S soc -G soc && mkdir -p /app/data && chown -R soc:soc /app
 
 COPY --from=builder /app/target/eml-header-analyzer-*.jar app.jar
-RUN chown -R soc:soc /app
 
 USER soc
 EXPOSE 8080
 
-ENV JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0"
+# Isolated remote profile: requires EML_REMOTE_API_TOKEN (>=24 chars) at runtime
+ENV SPRING_PROFILES_ACTIVE="remote"
+ENV EML_REMOTE_API_TOKEN=""
+ENV JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -Dapp.data.dir=/app/data"
 ENV VT_API_KEY=""
 ENV ABUSEIPDB_API_KEY=""
 

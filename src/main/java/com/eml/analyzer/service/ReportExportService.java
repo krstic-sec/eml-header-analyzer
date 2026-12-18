@@ -2,9 +2,11 @@ package com.eml.analyzer.service;
 
 import com.eml.analyzer.model.AddressInfo;
 import com.eml.analyzer.model.AnalysisResult;
+import com.eml.analyzer.model.ArcValidationResult;
 import com.eml.analyzer.model.AttachmentInfo;
 import com.eml.analyzer.model.AuthProtocolStatus;
 import com.eml.analyzer.model.DkimVerificationResult;
+import com.eml.analyzer.model.DmarcEvaluationResult;
 import com.eml.analyzer.model.EvidenceCorrelation;
 import com.eml.analyzer.model.ExtractedLink;
 import com.eml.analyzer.model.Finding;
@@ -55,7 +57,7 @@ public class ReportExportService {
         md.append("| Field | Value |\n| :--- | :--- |\n");
         md.append("| **Case ID** | `").append(escapeInline(nonNull(result.caseId()))).append("` |\n");
         md.append("| **Artifact** | `").append(escapeInline(result.sourceName())).append("` |\n");
-        md.append("| **Artifact SHA-256** | `").append(escapeInline(result.sha256())).append("` |\n");
+        md.append("| **Original Artifact SHA-256** | `").append(escapeInline(result.sha256())).append("` _(computed over raw original bytes prior to decoding/normalization)_ |\n");
         md.append("| **Risk Score** | **").append(result.riskScore()).append("/100 (").append(result.riskLevel()).append(")** |\n");
         md.append("| **Evidence Confidence** | **").append(result.riskAssessment().confidence()).append(" (").append(result.riskAssessment().confidenceScore()).append("%)** |\n");
         md.append("| **Automated Verdict** | `").append(result.riskAssessment().automatedVerdict()).append("` _(requires human analyst confirmation)_ |\n");
@@ -104,20 +106,57 @@ public class ReportExportService {
         appendAuth(md, result.authenticationResults().dkim());
         appendAuth(md, result.authenticationResults().dmarc());
 
+        DmarcEvaluationResult dmarcEval = result.authenticationResults().dmarcEvaluation();
+        if (dmarcEval != null) {
+            md.append("\n### Independent DMARC Alignment & Evaluation (RFC 7489)\n\n");
+            md.append("- **Message DMARC Outcome:** **`").append(escapeInline(dmarcEval.evaluationResult())).append("`**")
+                    .append(" _(Policy Discovery: `").append(escapeInline(dmarcEval.policyDiscoveryStatus())).append("`")
+                    .append(dmarcEval.effectivePolicy() != null ? ", effective `p=" + escapeInline(dmarcEval.effectivePolicy()) + "`" : "")
+                    .append(")_\n");
+            md.append("- **SPF Alignment (`aspf=").append(escapeInline(dmarcEval.aspfMode())).append("`):** ")
+                    .append("Auth=`").append(escapeInline(dmarcEval.spfAuthStatus())).append("` (`")
+                    .append(escapeInline(nonNull(dmarcEval.spfIdentityDomain()))).append("`), Aligned=`")
+                    .append(dmarcEval.spfAligned()).append("` -> **").append(dmarcEval.spfDmarcPass() ? "PASS" : "FAIL").append("**\n");
+            md.append("- **DKIM Alignment (`adkim=").append(escapeInline(dmarcEval.adkimMode())).append("`):** ")
+                    .append("Authenticated=`").append(dmarcEval.dkimAuthenticated()).append("` (`")
+                    .append(escapeInline(dmarcEval.authenticatedDkimDomains().toString())).append("`), Aligned=`")
+                    .append(dmarcEval.dkimAligned()).append("` -> **").append(dmarcEval.dkimDmarcPass() ? "PASS" : "FAIL").append("**\n");
+        }
+
         if (!result.dkimVerifications().isEmpty()) {
-            md.append("\n### Independent Cryptographic DKIM Verification\n\n");
+            md.append("\n### Independent Cryptographic DKIM Verification (RFC 6376)\n\n");
             for (DkimVerificationResult d : result.dkimVerifications()) {
-                md.append("- `s=").append(d.selector()).append(" d=").append(d.domain()).append("`: **").append(d.status())
+                md.append("- `s=").append(d.selector()).append(" d=").append(d.domain())
+                        .append(" a=").append(d.algorithm()).append("`: **").append(d.status())
                         .append("** (bodyHash=").append(d.bodyHashVerified()).append(", signature=").append(d.signatureVerified())
+                        .append(d.unsignedTrailingBytes() > 0 ? ", unsignedTail=" + d.unsignedTrailingBytes() + "B" : "")
                         .append(") — ").append(d.detail()).append("\n");
             }
+        }
+
+        ArcValidationResult arc = result.arcValidation();
+        if (arc != null && arc.present()) {
+            md.append("\n### ARC Chain Inspection (RFC 8617)\n\n");
+            md.append("- **Status:** `").append(escapeInline(arc.chainValidationStatus()))
+                    .append("` | **Verification Level:** `").append(escapeInline(nonNull(arc.verificationLevel())))
+                    .append("` (`cryptographicallyVerified=").append(arc.cryptographicallyVerified()).append("`)\n");
+            md.append("- **Detail:** ").append(escapeMd(arc.note())).append("\n");
         }
 
         LiveDnsReport dns = result.liveDns();
         if (dns != null && !dns.airGapped()) {
             md.append("\n### Live DNS & RDAP (Current State at Analysis Time)\n\n");
-            md.append("- **SPF TXT:** ").append(dns.spf().found() ? "`" + escapeInline(dns.spf().record()) + "`" : "_" + escapeTable(dns.spf().error()) + "_").append("\n");
-            md.append("- **DMARC TXT:** ").append(dns.dmarc().found() ? "`p=" + dns.dmarc().policy() + "` `" + escapeInline(dns.dmarc().record()) + "`" : "_" + escapeTable(dns.dmarc().error()) + "_").append("\n");
+            md.append("- **SPF TXT & RFC 7208 Evaluation:** ")
+                    .append(dns.spf().found() ? "`" + escapeInline(dns.spf().record()) + "`" : "_" + escapeTable(dns.spf().error()) + "_")
+                    .append(" — Eval: **`").append(escapeInline(nonNull(dns.spf().evaluationResult()))).append("`**")
+                    .append(" (lookups: `").append(dns.spf().dnsLookupCount()).append("/10`")
+                    .append(dns.spf().evaluatedClientIp() != null ? ", IP: `" + escapeInline(dns.spf().evaluatedClientIp()) + "`" : "")
+                    .append(")\n");
+            md.append("- **DMARC Policy Discovery:** ")
+                    .append(dns.dmarc().found()
+                            ? "`" + escapeInline(dns.dmarc().status()) + "` (`p=" + dns.dmarc().policy() + "`, `adkim=" + dns.dmarc().adkim() + "`, `aspf=" + dns.dmarc().aspf() + "`) `" + escapeInline(dns.dmarc().record()) + "`"
+                            : "`" + escapeInline(dns.dmarc().status()) + "` — _" + escapeTable(dns.dmarc().error()) + "_")
+                    .append("\n");
             md.append("- **MX Records:** ").append(dns.mxFound() ? "`" + escapeInline(String.join(", ", dns.mxRecords())) + "`" : "_None_").append("\n");
             md.append("- **BIMI:** ").append(dns.bimiFound() ? "`" + escapeInline(dns.bimiRecord()) + "`" : "_Not published_").append("\n");
         }

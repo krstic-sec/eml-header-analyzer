@@ -1,5 +1,6 @@
 package com.eml.analyzer.controller;
 
+import com.eml.analyzer.security.CsrfTokenService;
 import com.eml.analyzer.service.LocalConfigService;
 import com.eml.analyzer.service.LocalConfigService.SettingsStatus;
 import jakarta.servlet.http.HttpServletRequest;
@@ -33,15 +34,18 @@ public class DesktopSystemController {
     );
 
     private final LocalConfigService configService;
+    private final CsrfTokenService csrfTokenService;
     private final ConfigurableApplicationContext appContext;
     private final boolean suppressJvmExit;
 
     public DesktopSystemController(
             LocalConfigService configService,
+            CsrfTokenService csrfTokenService,
             ConfigurableApplicationContext appContext,
             @Value("${app.desktop.suppress-jvm-exit:false}") boolean suppressJvmExit
     ) {
         this.configService = configService;
+        this.csrfTokenService = csrfTokenService;
         this.appContext = appContext;
         this.suppressJvmExit = suppressJvmExit;
     }
@@ -52,6 +56,11 @@ public class DesktopSystemController {
             Boolean clearVt,
             Boolean clearAbuseIpDb
     ) {}
+
+    @GetMapping("/security/csrf")
+    public Map<String, String> getCsrfToken() {
+        return Map.of("csrfToken", csrfTokenService.getToken());
+    }
 
     @GetMapping("/settings")
     public SettingsStatus getSettings() {

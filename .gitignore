@@ -5,12 +5,18 @@ target/
 *.ear
 *.class
 
-# Local forensic data, persisted cases & API keys (
+# Local forensic data, persisted cases, raw evidence & API keys
 data/
 EML-Forensics-Data/
 config.json
 *.eml
 *.msg
+
+# Preserve deterministic repository test fixtures
+!test-samples/
+!test-samples/*.eml
+!src/test/resources/
+!src/test/resources/**/*.eml
 
 # Packaged desktop binaries & installers
 *.exe

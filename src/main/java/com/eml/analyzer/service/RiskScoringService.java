@@ -8,6 +8,7 @@ import com.eml.analyzer.model.AttachmentInfo;
 import com.eml.analyzer.model.AuthProtocolStatus;
 import com.eml.analyzer.model.AuthResults;
 import com.eml.analyzer.model.DkimVerificationResult;
+import com.eml.analyzer.model.DmarcEvaluationResult;
 import com.eml.analyzer.model.DomainMismatchWarning;
 import com.eml.analyzer.model.EvidenceCorrelation;
 import com.eml.analyzer.model.ExtractedLink;
@@ -219,34 +220,128 @@ public class RiskScoringService {
         }
 
         // Independent cryptographic DKIM verification findings
+        HeaderEntry dkimHdr = EmailHeaderUtils.findFirstHeaderEntry(headers, "DKIM-Signature");
         for (DkimVerificationResult dkim : dkimVerifications) {
-            if ("BODY_HASH_MISMATCH".equals(dkim.status()) || "SIGNATURE_INVALID".equals(dkim.status())) {
-                HeaderEntry dkimHdr = EmailHeaderUtils.findFirstHeaderEntry(headers, "DKIM-Signature");
+            String dst = dkim.status();
+            if ("BODY_HASH_MISMATCH".equals(dst)
+                    || "SIGNATURE_FAILED".equals(dst)
+                    || "SIGNATURE_INVALID".equals(dst)
+                    || "MALFORMED_SIGNATURE".equals(dst)
+                    || "KEY_REVOKED".equals(dst)
+                    || "INVALID_PUBLIC_KEY".equals(dst)) {
                 deduplicatedFindings.putIfAbsent("AUTH-DKIM-CRYPTO", new Finding(
                         "AUTH-DKIM-CRYPTO", "AUTHENTICATION", "HIGH",
-                        "Independent Cryptographic DKIM Failure (" + dkim.status() + ")",
+                        "Independent Cryptographic DKIM Failure (" + dst + ")",
                         dkim.detail(),
                         Map.of("selector", dkim.selector(), "domain", dkim.domain(), "algorithm", dkim.algorithm(),
                                 "bodyHashVerified", String.valueOf(dkim.bodyHashVerified()), "signatureVerified", String.valueOf(dkim.signatureVerified())),
                         "HIGH", "Local Cryptographic Verifier (RFC 6376)", analyzedAt,
-                        "Message headers or body were modified after signing, or the DKIM-Signature is forged.",
-                        List.of(dkim.domain()),
+                        "Message headers or body were modified after signing, key is revoked/invalid, or the DKIM-Signature is forged.",
+                        dkim.domain().isEmpty() ? List.of() : List.of(dkim.domain()),
                         List.of(mitre("T1036.005", "Masquerading: Match Legitimate Name or Location", "Defense Evasion", "Failed cryptographic DKIM verification.")),
                         16, EmailHeaderUtils.lineRange(dkimHdr)
+                ));
+            } else if ("KEY_NOT_FOUND".equals(dst)) {
+                deduplicatedFindings.putIfAbsent("AUTH-DKIM-NOKEY", new Finding(
+                        "AUTH-DKIM-NOKEY", "AUTHENTICATION", "MEDIUM",
+                        "DKIM Public Key Missing in DNS (" + dkim.selector() + "._domainkey." + dkim.domain() + ")",
+                        dkim.detail(),
+                        Map.of("selector", dkim.selector(), "domain", dkim.domain()),
+                        "MEDIUM", "Local Cryptographic Verifier (RFC 6376)", analyzedAt,
+                        "Verify whether the DKIM selector is forged or if the legitimate sender rotated out an old selector key.",
+                        dkim.domain().isEmpty() ? List.of() : List.of(dkim.domain()),
+                        List.of(), 10, EmailHeaderUtils.lineRange(dkimHdr)
+                ));
+            }
+            if (dkim.unsignedTrailingBytes() > 0) {
+                deduplicatedFindings.putIfAbsent("AUTH-DKIM-LENGTH", new Finding(
+                        "AUTH-DKIM-LENGTH", "AUTHENTICATION", "MEDIUM",
+                        "DKIM Body-Length Tag Leaves Trailing Bytes Unsigned (l=" + dkim.declaredBodyLength() + ")",
+                        "DKIM-Signature uses l=" + dkim.declaredBodyLength() + " and leaves " + dkim.unsignedTrailingBytes()
+                                + " trailing body octets unauthenticated (RFC 6376 §8.2 content-appending exposure).",
+                        Map.of("signedOctets", String.valueOf(dkim.declaredBodyLength()),
+                                "unsignedTrailingOctets", String.valueOf(dkim.unsignedTrailingBytes())),
+                        "HIGH", "Local Cryptographic Verifier (RFC 6376)", analyzedAt,
+                        "Inspect trailing body content carefully for appended malicious links or HTML smuggling.",
+                        List.of(), List.of(mitre("T1027", "Obfuscated Files or Information", "Defense Evasion", "DKIM l= unsigned content tail.")),
+                        10, EmailHeaderUtils.lineRange(dkimHdr)
                 ));
             }
         }
 
-        if (arcValidation != null && arcValidation.present() && "FAIL".equals(arcValidation.chainValidationStatus())) {
-            deduplicatedFindings.put("AUTH-ARC-FAIL", new Finding(
-                    "AUTH-ARC-FAIL", "AUTHENTICATION", "MEDIUM",
-                    "ARC Chain Validation Reported Failure",
-                    "An ARC-Seal header reported cv=fail across the forwarding chain.",
-                    Map.of("arcInstances", String.valueOf(arcValidation.instanceCount()), "seals", String.join("; ", arcValidation.sealStatuses())),
-                    "MEDIUM", "RFC 8617 ARC Headers", analyzedAt,
-                    "Inspect intermediate forwarding hops for message tampering.",
-                    List.of(), List.of(), 10, List.of()
-            ));
+        // Independent RFC 7208 SPF & RFC 7489 DMARC alignment findings (when not already penalized via MTA headers)
+        if (liveDns != null && liveDns.spf() != null) {
+            String spfEval = liveDns.spf().evaluationResult();
+            if (("FAIL".equals(spfEval) || "PERMERROR".equals(spfEval)) && !deduplicatedFindings.containsKey("AUTH-SPF")) {
+                deduplicatedFindings.put("AUTH-SPF-EVAL", new Finding(
+                        "AUTH-SPF-EVAL", "AUTHENTICATION", "HIGH",
+                        "Independent RFC 7208 SPF Evaluation Failure (" + spfEval + ")",
+                        liveDns.spf().evaluationNote() != null ? liveDns.spf().evaluationNote() : "SPF evaluation returned " + spfEval,
+                        Map.of("domain", String.valueOf(liveDns.spf().evaluatedDomain()),
+                                "clientIp", String.valueOf(liveDns.spf().evaluatedClientIp()),
+                                "dnsLookups", liveDns.spf().dnsLookupCount() + "/10"),
+                        "HIGH", "Independent SPF Evaluator (RFC 7208)", analyzedAt,
+                        "Originating relay IP is unauthorized by the domain's published SPF record, or the SPF policy is invalid.",
+                        liveDns.spf().evaluatedDomain() != null ? List.of(liveDns.spf().evaluatedDomain()) : List.of(),
+                        List.of(mitre("T1036.005", "Masquerading: Match Legitimate Name or Location", "Defense Evasion", "Failed RFC 7208 SPF evaluation.")),
+                        16, EmailHeaderUtils.lineRange(rpHdr != null ? rpHdr : fromHdr)
+                ));
+            }
+        }
+
+        DmarcEvaluationResult dmarcEval = auth.dmarcEvaluation();
+        if (dmarcEval != null) {
+            if (("FAIL".equals(dmarcEval.evaluationResult()) || "PERMERROR".equals(dmarcEval.evaluationResult()))
+                    && !"FAIL".equalsIgnoreCase(auth.dmarc().level())) {
+                deduplicatedFindings.put("AUTH-DMARC-EVAL", new Finding(
+                        "AUTH-DMARC-EVAL", "AUTHENTICATION", "HIGH",
+                        "Independent RFC 7489 DMARC Evaluation Failure (" + dmarcEval.evaluationResult() + ")",
+                        dmarcEval.explanation(),
+                        Map.of("fromDomain", String.valueOf(dmarcEval.fromDomain()),
+                                "effectivePolicy", String.valueOf(dmarcEval.effectivePolicy()),
+                                "spfAligned", String.valueOf(dmarcEval.spfAligned()),
+                                "dkimAligned", String.valueOf(dmarcEval.dkimAligned())),
+                        "HIGH", "Independent DMARC Evaluator (RFC 7489)", analyzedAt,
+                        "Message failed DMARC identifier alignment against the published domain policy.",
+                        dmarcEval.fromDomain() != null ? List.of(dmarcEval.fromDomain()) : List.of(),
+                        List.of(mitre("T1036.005", "Masquerading: Match Legitimate Name or Location", "Defense Evasion", "Failed RFC 7489 DMARC alignment.")),
+                        18, EmailHeaderUtils.lineRange(fromHdr)
+                ));
+            } else if (!dmarcEval.spfDmarcPass() && !dmarcEval.dkimDmarcPass()
+                    && (dmarcEval.spfAuthenticated() || dmarcEval.dkimAuthenticated())
+                    && !"FAIL".equalsIgnoreCase(auth.dmarc().level())) {
+                deduplicatedFindings.putIfAbsent("AUTH-ALIGN-MISMATCH", new Finding(
+                        "AUTH-ALIGN-MISMATCH", "AUTHENTICATION", "MEDIUM",
+                        "SPF/DKIM Passed on Unaligned Third-Party Domain",
+                        dmarcEval.explanation(),
+                        Map.of("fromDomain", String.valueOf(dmarcEval.fromDomain()),
+                                "spfDomain", String.valueOf(dmarcEval.spfIdentityDomain()),
+                                "dkimDomains", dmarcEval.authenticatedDkimDomains().toString()),
+                        "HIGH", "Independent DMARC Evaluator (RFC 7489)", analyzedAt,
+                        "Passing SPF or DKIM on an attacker-controlled or unaligned ESP domain does not authenticate the claimed From domain.",
+                        dmarcEval.fromDomain() != null ? List.of(dmarcEval.fromDomain()) : List.of(),
+                        List.of(mitre("T1036.005", "Masquerading: Match Legitimate Name or Location", "Defense Evasion", "Unaligned authentication pass.")),
+                        12, EmailHeaderUtils.lineRange(fromHdr)
+                ));
+            }
+        }
+
+        if (arcValidation != null && arcValidation.present()) {
+            String arcSt = arcValidation.chainValidationStatus();
+            if ("FAIL".equals(arcSt) || "INVALID_CHAIN".equals(arcSt) || "INCOMPLETE_CHAIN".equals(arcSt) || "CRYPTO_FAIL".equals(arcSt)) {
+                deduplicatedFindings.put("AUTH-ARC-FAIL", new Finding(
+                        "AUTH-ARC-FAIL", "AUTHENTICATION", "CRYPTO_FAIL".equals(arcSt) ? "HIGH" : "MEDIUM",
+                        "ARC Chain Validation Failure (" + arcSt + ")",
+                        arcValidation.note(),
+                        Map.of("arcInstances", String.valueOf(arcValidation.instanceCount()),
+                                "verificationLevel", String.valueOf(arcValidation.verificationLevel()),
+                                "seals", String.join("; ", arcValidation.sealStatuses())),
+                        "CRYPTO_FAIL".equals(arcSt) ? "HIGH" : "MEDIUM",
+                        "RFC 8617 ARC Validator", analyzedAt,
+                        "Inspect intermediate forwarding hops for message tampering or malformed ARC seals.",
+                        List.of(), List.of(), "CRYPTO_FAIL".equals(arcSt) ? 14 : 10, List.of()
+                ));
+            }
         }
 
         if (liveDns != null && !liveDns.airGapped() && liveDns.dmarc() != null && liveDns.dmarc().found()
@@ -406,7 +501,7 @@ public class RiskScoringService {
                     : List.of(mitre("T1027", "Obfuscated Files or Information", "Defense Evasion", "HTML/CSS obfuscation technique."));
             deduplicatedFindings.putIfAbsent(id, new Finding(
                     id, "CONTENT", hf.severity(), hf.title(), hf.detail(),
-                    Map.of("code", hf.code(), "snippet", hf.snippet()),
+                    Map.of("code", hf.code(), "snippet", hf.snippet() != null ? hf.snippet() : ""),
                     "HIGH", "HTML Body Inspector", analyzedAt,
                     "Inspect rendered HTML inside the sandboxed preview without interacting with external URLs.",
                     List.of(), m, w, List.of()

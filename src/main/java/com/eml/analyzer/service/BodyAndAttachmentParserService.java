@@ -8,18 +8,25 @@ import com.eml.analyzer.model.MimeNode;
 import com.eml.analyzer.model.QrCodeFinding;
 import com.eml.analyzer.model.TrackingPixel;
 import com.eml.analyzer.security.ArchiveSafetyGuard;
+import com.eml.analyzer.security.FilenameSanitizer;
+import com.eml.analyzer.security.HtmlPreviewSanitizer;
 import com.eml.analyzer.util.DefangUtils;
 import com.eml.analyzer.util.DomainUtils;
 import com.eml.analyzer.util.EmailHeaderUtils;
 import com.google.zxing.BinaryBitmap;
 import com.google.zxing.LuminanceSource;
 import com.google.zxing.MultiFormatReader;
+import com.google.zxing.NotFoundException;
 import com.google.zxing.Result;
 import com.google.zxing.client.j2se.BufferedImageLuminanceSource;
 import com.google.zxing.common.HybridBinarizer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -28,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -39,10 +47,21 @@ import java.util.regex.Pattern;
 @Service
 public class BodyAndAttachmentParserService {
 
+    private static final Logger log = LoggerFactory.getLogger(BodyAndAttachmentParserService.class);
+
+    public static final int MAX_MIME_DEPTH = 8;
+    public static final int MAX_PARTS_PER_MULTIPART = 100;
+    public static final int MAX_TOTAL_MIME_PARTS = 250;
+    public static final int MAX_ATTACHMENTS = 50;
+    public static final int MAX_QR_IMAGE_BYTES = 5 * 1024 * 1024;
+    public static final int MAX_QR_IMAGE_DIMENSION = 4096;
+    public static final long MAX_QR_IMAGE_PIXELS = 9_000_000L;
+    public static final int MAX_HTML_INSPECT_CHARS = 512 * 1024;
+
     private static final Pattern BOUNDARY_PATTERN = Pattern.compile("(?i)boundary\\s*=\\s*(?:\"([^\"]+)\"|([^;\\s]+))");
     private static final Pattern FILENAME_PATTERN = Pattern.compile("(?i)(?:file)?name\\*?\\s*=\\s*(?:\"([^\"]+)\"|([^;\\s]+))");
     private static final Pattern ANCHOR_PATTERN = Pattern.compile(
-            "(?is)<a\\b[^>]*?href\\s*=\\s*(?:\"([^\"]+)\"|'([^']+)'|([^\\s>]+))[^>]*>(.*?)</a>"
+            "(?is)<a\\b[^>]{0,4096}?href\\s*=\\s*(?:\"([^\"]{0,4096})\"|'([^']{0,4096})'|([^\\s>]{1,4096}))[^>]{0,4096}>(.{0,8192}?)</a>"
     );
     private static final Pattern IMG_TAG_PATTERN = Pattern.compile("(?is)<img\\b([^>]*?)>");
     private static final Pattern SRC_ATTR_PATTERN = Pattern.compile("(?i)\\bsrc\\s*=\\s*(?:\"([^\"]+)\"|'([^']+)'|([^\\s>]+))");
@@ -109,10 +128,11 @@ public class BodyAndAttachmentParserService {
         String disposition = EmailHeaderUtils.findFirstHeader(topHeaders, "Content-Disposition");
         String contentId = EmailHeaderUtils.findFirstHeader(topHeaders, "Content-ID");
 
+        ParseBudget budget = new ParseBudget();
         MimeNode mimeTree = processPart(
                 "1", contentType, transferEncoding, disposition, contentId, rawBody,
                 uniqueLinks, trackingPixels, qrFindings, attachments, htmlFindings,
-                plainAccumulator, htmlTextAccumulator, rawHtmlPreview, 0
+                plainAccumulator, htmlTextAccumulator, rawHtmlPreview, 0, budget
         );
 
         Double similarity = null;
@@ -124,25 +144,60 @@ public class BodyAndAttachmentParserService {
             if (similarity < 0.25) multipartMismatch = true;
         }
 
-        String previewHtml = rawHtmlPreview.length() > 0 ? rawHtmlPreview.toString() : null;
+        // Sanitize untrusted HTML AFTER forensic link/pixel/obfuscation extraction so preview is inert
+        String previewHtml = rawHtmlPreview.length() > 0
+                ? HtmlPreviewSanitizer.sanitizeForPreview(rawHtmlPreview.toString())
+                : null;
         return new BodyAnalysis(
                 new ArrayList<>(uniqueLinks.values()), trackingPixels, qrFindings, attachments,
                 mimeTree, multipartMismatch, similarity, htmlFindings, previewHtml
         );
     }
 
+    private static final class ParseBudget {
+        int totalParts = 0;
+        boolean limitNoted = false;
+    }
+
+    private void recordMimeLimitFinding(List<HtmlObfuscationFinding> htmlFindings, ParseBudget budget, String detail) {
+        if (!budget.limitNoted) {
+            budget.limitNoted = true;
+            log.warn("MIME structural safety limit reached: {}", detail);
+            htmlFindings.add(new HtmlObfuscationFinding(
+                    "MIME-LIMIT-EXCEEDED",
+                    "HIGH",
+                    "MIME Structural Safety Limit Reached",
+                    detail,
+                    "[MIME structure truncated at safety boundary]"
+            ));
+        }
+    }
+
     private MimeNode processPart(
             String partId, String contentType, String transferEncoding, String disposition, String contentId, String body,
             Map<String, ExtractedLink> links, List<TrackingPixel> trackingPixels, List<QrCodeFinding> qrFindings,
             List<AttachmentInfo> attachments, List<HtmlObfuscationFinding> htmlFindings,
-            StringBuilder plainAccumulator, StringBuilder htmlTextAccumulator, StringBuilder rawHtmlPreview, int depth
+            StringBuilder plainAccumulator, StringBuilder htmlTextAccumulator, StringBuilder rawHtmlPreview,
+            int depth, ParseBudget budget
     ) {
         String mime = cleanMimeType(contentType);
-        String filename = extractFilename(disposition, contentType);
+        String rawFilename = extractFilename(disposition, contentType);
+        String safeFilename = rawFilename != null ? FilenameSanitizer.sanitizeDisplayFilename(rawFilename, null) : null;
         String dispClean = disposition != null ? disposition.split(";")[0].trim().toLowerCase(Locale.ROOT) : "inline";
 
-        if (depth > 8 || body == null || body.isBlank()) {
-            return new MimeNode(partId, mime, dispClean, filename, cleanCid(contentId), transferEncoding, 0, List.of());
+        if (depth > MAX_MIME_DEPTH) {
+            recordMimeLimitFinding(htmlFindings, budget,
+                    "MIME nesting exceeded maximum depth (" + MAX_MIME_DEPTH + "); deeper nested parts skipped.");
+            return new MimeNode(partId, mime, dispClean, safeFilename, cleanCid(contentId), transferEncoding, 0, List.of());
+        }
+        budget.totalParts++;
+        if (budget.totalParts > MAX_TOTAL_MIME_PARTS) {
+            recordMimeLimitFinding(htmlFindings, budget,
+                    "MIME entity exceeded maximum total parts (" + MAX_TOTAL_MIME_PARTS + "); excess parts skipped.");
+            return new MimeNode(partId, mime, dispClean, safeFilename, cleanCid(contentId), transferEncoding, 0, List.of());
+        }
+        if (body == null || body.isBlank()) {
+            return new MimeNode(partId, mime, dispClean, safeFilename, cleanCid(contentId), transferEncoding, 0, List.of());
         }
 
         String ctLower = contentType != null ? contentType.toLowerCase(Locale.ROOT) : "text/plain";
@@ -151,11 +206,16 @@ public class BodyAndAttachmentParserService {
             List<MimeNode> children = new ArrayList<>();
             if (boundary != null && !boundary.isBlank()) {
                 String delimiter = "--" + boundary;
-                String[] sections = body.split(Pattern.quote(delimiter));
+                String[] sections = body.split(Pattern.quote(delimiter), MAX_PARTS_PER_MULTIPART + 3);
                 int childIdx = 1;
                 for (int i = 1; i < sections.length; i++) {
                     String section = sections[i];
                     if (section.startsWith("--") || section.trim().isEmpty()) continue;
+                    if (childIdx > MAX_PARTS_PER_MULTIPART || budget.totalParts >= MAX_TOTAL_MIME_PARTS) {
+                        recordMimeLimitFinding(htmlFindings, budget,
+                                "Multipart section exceeded per-container part limit (" + MAX_PARTS_PER_MULTIPART + ").");
+                        break;
+                    }
                     if (section.startsWith("\r\n")) section = section.substring(2);
                     else if (section.startsWith("\n")) section = section.substring(1);
                     if (section.endsWith("\r\n")) section = section.substring(0, section.length() - 2);
@@ -169,57 +229,69 @@ public class BodyAndAttachmentParserService {
                             EmailHeaderUtils.findFirstHeader(partSplit.headers(), "Content-Disposition"),
                             EmailHeaderUtils.findFirstHeader(partSplit.headers(), "Content-ID"),
                             partSplit.rawBody(), links, trackingPixels, qrFindings, attachments, htmlFindings,
-                            plainAccumulator, htmlTextAccumulator, rawHtmlPreview, depth + 1
+                            plainAccumulator, htmlTextAccumulator, rawHtmlPreview, depth + 1, budget
                     ));
                 }
             }
-            return new MimeNode(partId, mime, dispClean, filename, cleanCid(contentId), transferEncoding, body.length(), children);
+            return new MimeNode(partId, mime, dispClean, safeFilename, cleanCid(contentId), transferEncoding, body.length(), children);
         }
 
         byte[] decodedBytes = decodeBody(body, transferEncoding);
         boolean isAttachment = (disposition != null && disposition.toLowerCase(Locale.ROOT).contains("attachment"))
-                || (filename != null && !ctLower.startsWith("text/plain") && !ctLower.startsWith("text/html"))
-                || (filename != null && disposition != null && disposition.toLowerCase(Locale.ROOT).contains("filename"));
+                || (rawFilename != null && !ctLower.startsWith("text/plain") && !ctLower.startsWith("text/html"))
+                || (rawFilename != null && disposition != null && disposition.toLowerCase(Locale.ROOT).contains("filename"));
 
         if (isAttachment) {
-            String effectiveName = filename != null ? filename : "unnamed-" + partId + ".bin";
-            String sha256 = EmailHeaderUtils.sha256Hex(decodedBytes);
-            AttachmentInspection insp = inspectAttachment(effectiveName, mime, decodedBytes);
-            attachments.add(new AttachmentInfo(
-                    effectiveName, mime, decodedBytes.length, sha256,
-                    insp.suspicious(), insp.rtlo(), insp.doubleExt(), insp.encryptedZip(), insp.zipBomb(),
-                    insp.note(), null, null
-            ));
+            if (attachments.size() >= MAX_ATTACHMENTS) {
+                recordMimeLimitFinding(htmlFindings, budget,
+                        "Attachment count exceeded safety limit (" + MAX_ATTACHMENTS + "); excess attachments skipped.");
+            } else {
+                String rawEffectiveName = rawFilename != null ? rawFilename : "unnamed-" + partId + ".bin";
+                String safeDisplay = FilenameSanitizer.sanitizeDisplayFilename(rawEffectiveName, "unnamed-" + partId + ".bin");
+                String sha256 = EmailHeaderUtils.sha256Hex(decodedBytes);
+                AttachmentInspection insp = inspectAttachment(rawEffectiveName, mime, decodedBytes);
+                attachments.add(new AttachmentInfo(
+                        safeDisplay, mime, decodedBytes.length, sha256,
+                        insp.suspicious(), insp.rtlo(), insp.doubleExt(), insp.encryptedZip(), insp.zipBomb(),
+                        insp.note(), null, null
+                ));
+            }
         }
 
-        if (mime.startsWith("image/") || (filename != null && filename.toLowerCase(Locale.ROOT).matches(".*\\.(png|jpg|jpeg|gif|bmp|webp)$"))) {
-            String imgLabel = filename != null ? filename : (contentId != null ? "cid:" + cleanCid(contentId) : "inline-image-" + partId);
+        if (mime.startsWith("image/") || (safeFilename != null && safeFilename.toLowerCase(Locale.ROOT).matches(".*\\.(png|jpg|jpeg|gif|bmp|webp)$"))) {
+            String imgLabel = safeFilename != null ? safeFilename : (contentId != null ? "cid:" + cleanCid(contentId) : "inline-image-" + partId);
             scanImageForQr(imgLabel, decodedBytes, qrFindings, links);
         }
 
         if (ctLower.contains("text/html")) {
             String htmlText = new String(decodedBytes, StandardCharsets.UTF_8);
-            if (!isAttachment && rawHtmlPreview.length() == 0) rawHtmlPreview.append(htmlText);
+            String inspectHtml = htmlText.length() > MAX_HTML_INSPECT_CHARS
+                    ? htmlText.substring(0, MAX_HTML_INSPECT_CHARS)
+                    : htmlText;
+            if (!isAttachment && rawHtmlPreview.length() == 0) rawHtmlPreview.append(inspectHtml);
             if (!isAttachment) {
-                String visible = decodeHtmlEntities(HTML_TAG_STRIP.matcher(htmlText).replaceAll(" ")).replaceAll("\\s+", " ").trim();
+                String visible = decodeHtmlEntities(HTML_TAG_STRIP.matcher(inspectHtml).replaceAll(" ")).replaceAll("\\s+", " ").trim();
                 htmlTextAccumulator.append(' ').append(visible);
             }
-            extractHtmlLinks(htmlText, links, isAttachment ? "attachment:" + filename : "text/html");
-            detectTrackingPixels(htmlText, trackingPixels);
-            detectHtmlObfuscation(htmlText, htmlFindings);
+            extractHtmlLinks(inspectHtml, links, isAttachment ? "attachment:" + safeFilename : "text/html");
+            detectTrackingPixels(inspectHtml, trackingPixels);
+            detectHtmlObfuscation(inspectHtml, htmlFindings);
         } else if (ctLower.contains("text/plain") || contentType == null) {
             String plainText = new String(decodedBytes, StandardCharsets.UTF_8);
-            plainAccumulator.append(' ').append(plainText);
-            extractPlainLinks(plainText, links, "text/plain");
+            String inspectPlain = plainText.length() > MAX_HTML_INSPECT_CHARS
+                    ? plainText.substring(0, MAX_HTML_INSPECT_CHARS)
+                    : plainText;
+            plainAccumulator.append(' ').append(inspectPlain);
+            extractPlainLinks(inspectPlain, links, "text/plain");
         }
 
-        return new MimeNode(partId, mime, dispClean, filename, cleanCid(contentId), transferEncoding, decodedBytes.length, List.of());
+        return new MimeNode(partId, mime, dispClean, safeFilename, cleanCid(contentId), transferEncoding, decodedBytes.length, List.of());
     }
 
     private void scanImageForQr(String sourceName, byte[] imageBytes, List<QrCodeFinding> qrFindings, Map<String, ExtractedLink> links) {
-        if (imageBytes == null || imageBytes.length < 16) return;
+        if (imageBytes == null || imageBytes.length < 16 || imageBytes.length > MAX_QR_IMAGE_BYTES) return;
         try {
-            BufferedImage image = ImageIO.read(new ByteArrayInputStream(imageBytes));
+            BufferedImage image = decodeImageBounded(sourceName, imageBytes);
             if (image == null) return;
             LuminanceSource source = new BufferedImageLuminanceSource(image);
             Result decoded = new MultiFormatReader().decode(new BinaryBitmap(new HybridBinarizer(source)));
@@ -239,7 +311,34 @@ public class BodyAndAttachmentParserService {
                     ));
                 }
             }
-        } catch (Exception ignored) {
+        } catch (NotFoundException expectedNoQr) {
+            // Normal path when an inline/attached image does not contain a QR code
+        } catch (Exception e) {
+            log.debug("QR code inspection skipped for {}: {}", sourceName, e.toString());
+        }
+    }
+
+    private BufferedImage decodeImageBounded(String sourceName, byte[] imageBytes) throws Exception {
+        try (ImageInputStream iis = ImageIO.createImageInputStream(new ByteArrayInputStream(imageBytes))) {
+            if (iis == null) return null;
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
+            if (!readers.hasNext()) return null;
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(iis, true, true);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                if (width <= 0 || height <= 0
+                        || width > MAX_QR_IMAGE_DIMENSION
+                        || height > MAX_QR_IMAGE_DIMENSION
+                        || (long) width * (long) height > MAX_QR_IMAGE_PIXELS) {
+                    log.warn("Rejected oversized image dimensions ({}x{}) during QR inspection of {}", width, height, sourceName);
+                    return null;
+                }
+                return reader.read(0);
+            } finally {
+                reader.dispose();
+            }
         }
     }
 

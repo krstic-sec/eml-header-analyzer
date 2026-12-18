@@ -2,9 +2,14 @@ package com.eml.analyzer.service;
 
 import com.eml.analyzer.integration.LookupStatus;
 import com.eml.analyzer.model.UrlHausResult;
+import com.eml.analyzer.security.BoundedHttpClientUtils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.net.URI;
@@ -22,22 +27,43 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class UrlHausService {
 
+    private static final Logger log = LoggerFactory.getLogger(UrlHausService.class);
+    private static final java.util.regex.Pattern SHA256_HEX = java.util.regex.Pattern.compile("^[a-fA-F0-9]{64}$");
+
+    private static final int MAX_CACHE_ENTRIES = 1_024;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
     private final Map<String, UrlHausResult> cache = new ConcurrentHashMap<>();
     private final boolean liveEnabled;
 
     @Autowired
-    public UrlHausService(ObjectMapper objectMapper) {
-        this(objectMapper, true);
-    }
-
-    public UrlHausService(ObjectMapper objectMapper, boolean liveEnabled) {
+    public UrlHausService(
+            ObjectMapper objectMapper,
+            @Value("${app.enrichment.live-enabled:true}") boolean liveEnabled
+    ) {
         this.objectMapper = objectMapper;
         this.liveEnabled = liveEnabled;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(2500))
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
+    }
+
+    public UrlHausService(ObjectMapper objectMapper) {
+        this(objectMapper, true);
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        httpClient.shutdown();
+        try {
+            if (!httpClient.awaitTermination(Duration.ofSeconds(2))) {
+                httpClient.shutdownNow();
+            }
+        } catch (InterruptedException ie) {
+            httpClient.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
     }
 
     public UrlHausResult checkUrl(String rawUrl, boolean airGapped) {
@@ -54,6 +80,7 @@ public class UrlHausService {
                 "url=" + URLEncoder.encode(rawUrl, StandardCharsets.UTF_8),
                 "url"
         );
+        if (cache.size() >= MAX_CACHE_ENTRIES) cache.clear();
         cache.put(key, result);
         return result;
     }
@@ -61,7 +88,9 @@ public class UrlHausService {
     public UrlHausResult checkPayloadHash(String sha256, boolean airGapped) {
         if (airGapped) return UrlHausResult.skipped("payload", LookupStatus.AIR_GAPPED, "Air-gapped mode active");
         if (!liveEnabled) return UrlHausResult.skipped("payload", LookupStatus.DISABLED, "Offline test mode");
-        if (sha256 == null || sha256.isBlank()) return UrlHausResult.skipped("payload", LookupStatus.NOT_APPLICABLE, "Empty hash");
+        if (sha256 == null || sha256.isBlank() || !SHA256_HEX.matcher(sha256.trim()).matches()) {
+            return UrlHausResult.skipped("payload", LookupStatus.NOT_APPLICABLE, "Invalid or empty SHA-256 hash");
+        }
 
         String key = "sha256:" + sha256.toLowerCase();
         UrlHausResult cached = cache.get(key);
@@ -72,6 +101,7 @@ public class UrlHausService {
                 "sha256_hash=" + URLEncoder.encode(sha256, StandardCharsets.UTF_8),
                 "payload"
         );
+        if (cache.size() >= MAX_CACHE_ENTRIES) cache.clear();
         cache.put(key, result);
         return result;
     }
@@ -86,7 +116,7 @@ public class UrlHausService {
                     .POST(HttpRequest.BodyPublishers.ofString(formBody))
                     .build();
 
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = httpClient.send(request, BoundedHttpClientUtils.boundedString());
             if (response.statusCode() == 429) {
                 return new UrlHausResult(true, false, LookupStatus.RATE_LIMITED, queryType, "RATE_LIMITED", null, List.of(), null, "HTTP 429");
             }
@@ -109,7 +139,12 @@ public class UrlHausService {
                 return new UrlHausResult(true, false, LookupStatus.NO_RESULT, queryType, qStatus.isBlank() ? "no_results" : qStatus, null, List.of(), null, null);
             }
             return new UrlHausResult(true, false, LookupStatus.LOOKUP_FAILED, queryType, "HTTP_" + response.statusCode(), null, List.of(), null, "HTTP " + response.statusCode());
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            log.debug("URLhaus {} lookup interrupted", queryType);
+            return new UrlHausResult(true, false, LookupStatus.LOOKUP_FAILED, queryType, "INTERRUPTED", null, List.of(), null, "Interrupted");
         } catch (Exception e) {
+            log.debug("URLhaus {} lookup failed: {}", queryType, e.toString());
             return new UrlHausResult(true, false, LookupStatus.LOOKUP_FAILED, queryType, "ERROR", null, List.of(), null, e.getClass().getSimpleName());
         }
     }

@@ -2,9 +2,13 @@ package com.eml.analyzer.service;
 
 import com.eml.analyzer.integration.LookupStatus;
 import com.eml.analyzer.model.AbuseIpDbResult;
+import com.eml.analyzer.security.BoundedHttpClientUtils;
 import com.eml.analyzer.util.IpAddressUtils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -22,6 +26,9 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class AbuseIpDbService {
 
+    private static final Logger log = LoggerFactory.getLogger(AbuseIpDbService.class);
+    private static final int MAX_CACHE_ENTRIES = 1_024;
+
     private final String staticApiKey;
     private final LocalConfigService configService;
     private final ObjectMapper objectMapper;
@@ -36,6 +43,7 @@ public class AbuseIpDbService {
         this.objectMapper = objectMapper;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(2500))
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
     }
 
@@ -45,7 +53,21 @@ public class AbuseIpDbService {
         this.objectMapper = objectMapper;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(2500))
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        httpClient.shutdown();
+        try {
+            if (!httpClient.awaitTermination(Duration.ofSeconds(2))) {
+                httpClient.shutdownNow();
+            }
+        } catch (InterruptedException ie) {
+            httpClient.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
     }
 
     private String resolveApiKey() {
@@ -66,8 +88,8 @@ public class AbuseIpDbService {
         String activeKey = resolveApiKey();
         if (activeKey.isBlank()) return AbuseIpDbResult.disabled(ip);
         if (airGapped) return AbuseIpDbResult.skipped(ip, LookupStatus.AIR_GAPPED, "Air-gapped mode active");
-        if (ip == null || ip.isBlank() || IpAddressUtils.isInternalIpv4(ip) || IpAddressUtils.isInternalIpv6(ip)) {
-            return AbuseIpDbResult.skipped(ip, LookupStatus.NOT_APPLICABLE, "Private/loopback IP skipped");
+        if (ip == null || ip.isBlank() || !IpAddressUtils.isIpLiteral(ip) || IpAddressUtils.isInternalIpv4(ip) || IpAddressUtils.isInternalIpv6(ip)) {
+            return AbuseIpDbResult.skipped(ip, LookupStatus.NOT_APPLICABLE, "Private/invalid IP skipped");
         }
 
         AbuseIpDbResult cached = cache.get(ip);
@@ -84,7 +106,7 @@ public class AbuseIpDbService {
                     .GET()
                     .build();
 
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = httpClient.send(request, BoundedHttpClientUtils.boundedString());
             if (response.statusCode() == 429) {
                 return new AbuseIpDbResult(true, true, LookupStatus.RATE_LIMITED, ip, 0, 0, null, null, null, false, reportUrl, "Rate limited (HTTP 429)");
             }
@@ -100,13 +122,20 @@ public class AbuseIpDbService {
                         : (score >= 25 ? LookupStatus.SUSPICIOUS : LookupStatus.CLEAN);
 
                 AbuseIpDbResult result = new AbuseIpDbResult(true, true, st, ip, score, reports, usageType, isp, countryCode, isTor, reportUrl, null);
+                if (cache.size() >= MAX_CACHE_ENTRIES) cache.clear();
                 cache.put(ip, result);
                 return result;
             }
             AbuseIpDbResult err = new AbuseIpDbResult(true, true, LookupStatus.LOOKUP_FAILED, ip, 0, 0, null, null, null, false, reportUrl, "HTTP " + response.statusCode());
+            if (cache.size() >= MAX_CACHE_ENTRIES) cache.clear();
             cache.put(ip, err);
             return err;
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            log.debug("AbuseIPDB lookup interrupted for {}", ip);
+            return new AbuseIpDbResult(true, true, LookupStatus.LOOKUP_FAILED, ip, 0, 0, null, null, null, false, reportUrl, "Lookup interrupted");
         } catch (Exception e) {
+            log.debug("AbuseIPDB lookup failed for {}: {}", ip, e.toString());
             return new AbuseIpDbResult(true, true, LookupStatus.LOOKUP_FAILED, ip, 0, 0, null, null, null, false, reportUrl, "Lookup error: " + e.getClass().getSimpleName());
         }
     }

@@ -9,5 +9,20 @@ public record DnsDkimKeyRecord(
         String keyType,
         boolean hasPublicKey,
         String status,
-        String error
-) {}
+        String error,
+        boolean lookupFailed
+) {
+    public DnsDkimKeyRecord(
+            String selector,
+            String domain,
+            String queryHost,
+            boolean found,
+            String record,
+            String keyType,
+            boolean hasPublicKey,
+            String status,
+            String error
+    ) {
+        this(selector, domain, queryHost, found, record, keyType, hasPublicKey, status, error, false);
+    }
+}

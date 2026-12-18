@@ -16,7 +16,8 @@
         selectedCaseId: null,
         selectedCase: null,
         activeExportContent: "",
-        activeExportIndex: -1
+        activeExportIndex: -1,
+        csrfToken: null
     };
 
     const $ = (id) => document.getElementById(id);
@@ -171,6 +172,51 @@
     };
 
     // ---------- Helpers ----------
+    function readCsrfCookie() {
+        const match = document.cookie.match(/(?:^|;\s*)EML-CSRF-TOKEN=([^;]+)/);
+        return match ? decodeURIComponent(match[1]) : null;
+    }
+
+    async function ensureCsrfToken(forceRefresh) {
+        if (!forceRefresh && state.csrfToken) return state.csrfToken;
+        if (!forceRefresh) {
+            const fromCookie = readCsrfCookie();
+            if (fromCookie) {
+                state.csrfToken = fromCookie;
+                return fromCookie;
+            }
+        }
+        const res = await fetch("/api/security/csrf", { credentials: "same-origin" });
+        if (res.ok) {
+            const payload = await res.json();
+            if (payload && payload.csrfToken) {
+                state.csrfToken = payload.csrfToken;
+                return state.csrfToken;
+            }
+        }
+        return state.csrfToken;
+    }
+
+    async function apiFetch(url, options = {}) {
+        const method = String(options.method || "GET").toUpperCase();
+        const needsCsrf = method === "POST" || method === "PUT" || method === "DELETE" || method === "PATCH";
+        const headers = new Headers(options.headers || {});
+        if (needsCsrf) {
+            const token = await ensureCsrfToken(false);
+            if (token) headers.set("X-CSRF-Token", token);
+        }
+        let res = await fetch(url, { ...options, credentials: "same-origin", headers });
+        if (needsCsrf && res.status === 403) {
+            const prevToken = state.csrfToken;
+            const refreshed = await ensureCsrfToken(true).catch(() => null);
+            if (refreshed && refreshed !== prevToken) {
+                headers.set("X-CSRF-Token", refreshed);
+                res = await fetch(url, { ...options, credentials: "same-origin", headers });
+            }
+        }
+        return res;
+    }
+
     function el(tag, className, text) {
         const node = document.createElement(tag);
         if (className) node.className = className;
@@ -193,9 +239,13 @@
 
     function statusClass(st) {
         const s = String(st || "").toUpperCase();
-        if (s === "PASS" || s === "CLEAN" || s === "VALID") return "st-ok";
-        if (s === "FAIL" || s === "MALICIOUS" || s === "INVALID" || s === "SOFTFAIL" || s === "TEMPERROR" || s === "PERMERROR") return "st-bad";
-        if (s === "WARN" || s === "SUSPICIOUS" || s === "NEUTRAL" || s === "LOOKUP_FAILED" || s === "RATE_LIMITED") return "st-warn";
+        if (["PASS", "CLEAN", "VALID", "VERIFIED", "CRYPTO_VERIFIED", "KEY_PRESENT", "POLICY_REJECT", "POLICY_QUARANTINE"].includes(s)) return "st-ok";
+        if (["FAIL", "MALICIOUS", "INVALID", "SIGNATURE_FAILED", "SIGNATURE_INVALID", "BODY_HASH_MISMATCH",
+             "MALFORMED_SIGNATURE", "KEY_REVOKED", "INVALID_PUBLIC_KEY", "INVALID_POLICY", "INVALID_CHAIN",
+             "INCOMPLETE_CHAIN", "CRYPTO_FAIL", "STRUCTURAL_FAILURE", "SOFTFAIL", "PERMERROR"].includes(s)) return "st-bad";
+        if (["WARN", "SUSPICIOUS", "NEUTRAL", "TEMPERROR", "LOOKUP_FAILED", "RATE_LIMITED", "KEY_NOT_FOUND",
+             "VERIFICATION_INCOMPLETE", "UNSUPPORTED_ALGORITHM", "REPORTED_PASS_UNVERIFIED", "PARSED_ONLY_UNVERIFIED",
+             "POLICY_NONE", "NOT_PUBLISHED", "NO_POLICY", "INDETERMINATE", "INCOMPLETE", "POLICY_ONLY"].includes(s)) return "st-warn";
         return "st-na";
     }
 
@@ -441,7 +491,7 @@
     }
 
     async function fetchRedactedFromBackend(unredacted) {
-        const res = await fetch("/api/redact", {
+        const res = await apiFetch("/api/redact", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(unredacted)
@@ -611,7 +661,7 @@
             const fd = new FormData();
             fd.append("file", file);
             fd.append("airGapped", String(state.airGapped));
-            const res = await fetch("/api/analyze/file", { method: "POST", body: fd });
+            const res = await apiFetch("/api/analyze/file", { method: "POST", body: fd });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
             state.batchResult = null;
@@ -642,7 +692,7 @@
             for (const f of fileList) fd.append("files", f);
             fd.append("airGapped", String(state.airGapped));
             fd.append("redactPii", String(state.redactPii));
-            const res = await fetch("/api/analyze/batch", { method: "POST", body: fd });
+            const res = await apiFetch("/api/analyze/batch", { method: "POST", body: fd });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
             state.batchResult = data;
@@ -673,7 +723,7 @@
         state.unredactedRawInput = effectiveRaw;
         setBusy(true, "ANALYZING RAW INPUT...");
         try {
-            const res = await fetch("/api/analyze/raw", {
+            const res = await apiFetch("/api/analyze/raw", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -1129,14 +1179,21 @@
             dom.dkimCryptoContainer.appendChild(el("div", "empty", "No DKIM-Signature header present."));
         } else {
             const tbl = el("table", "soc");
-            tbl.innerHTML = "<thead><tr><th>DOMAIN / SELECTOR</th><th>STATUS</th><th>BODY HASH</th><th>RSA SIG</th><th>DETAIL</th></tr></thead>";
+            tbl.innerHTML = "<thead><tr><th>DOMAIN / SELECTOR</th><th>STATUS</th><th>BODY HASH</th><th>CRYPTO SIG</th><th>DETAIL</th></tr></thead>";
             const tb = el("tbody");
             dkimList.forEach((d) => {
                 const tr = el("tr");
-                tr.appendChild(el("td", "mono", (d.domain || "?") + " / " + (d.selector || "?")));
+                tr.appendChild(el("td", "mono", (d.domain || "?") + " / " + (d.selector || "?") + (d.algorithm ? " (" + d.algorithm + ")" : "")));
                 tr.appendChild(el("td", "", "")).appendChild(el("span", "badge " + statusClass(d.status), d.status || "UNKNOWN"));
                 tr.appendChild(el("td", "mono", d.bodyHashVerified ? "VERIFIED" : "FAIL"));
-                tr.appendChild(el("td", "mono", d.signatureVerified ? "VERIFIED" : (d.dnsKeyFound ? "FAIL" : "NO KEY")));
+                const sigLabel = d.signatureVerified
+                    ? "VERIFIED"
+                    : (d.status === "KEY_REVOKED" ? "KEY REVOKED"
+                        : (d.status === "KEY_NOT_FOUND" ? "KEY MISSING"
+                            : (d.status === "INVALID_PUBLIC_KEY" ? "INVALID KEY"
+                                : (d.status === "VERIFICATION_INCOMPLETE" ? "INCOMPLETE"
+                                    : (d.dnsKeyFound ? "SIG FAILED" : "UNVERIFIED")))));
+                tr.appendChild(el("td", "mono", sigLabel));
                 const det = el("td");
                 det.appendChild(el("div", "", d.detail || ""));
                 if (d.limitationNote) det.appendChild(el("div", "dim", d.limitationNote));
@@ -1151,7 +1208,17 @@
         const arc = r.arcValidation || {};
         dom.arcStatusMeta.textContent = arc.present ? (arc.chainValidationStatus || "PRESENT") : "NOT PRESENT";
         clearNode(dom.arcContainer);
-        dom.arcContainer.appendChild(el("div", "mono", "Present: " + (arc.present ? "YES (" + arc.instanceCount + " set(s))" : "NO") + " · Status: " + (arc.chainValidationStatus || "N/A")));
+        const arcRow = el("div", "verdict-row");
+        arcRow.style.marginBottom = "6px";
+        arcRow.appendChild(el("span", "mono", "Present: " + (arc.present ? "YES (" + arc.instanceCount + " set(s))" : "NO")));
+        if (arc.present) {
+            arcRow.appendChild(el("span", "badge " + statusClass(arc.chainValidationStatus), arc.chainValidationStatus || "N/A"));
+            const vLvl = arc.cryptographicallyVerified
+                ? "CRYPTOGRAPHICALLY VERIFIED"
+                : (arc.verificationLevel === "STRUCTURAL_FAILURE" ? "STRUCTURAL FAILURE" : "PARSED ONLY · NOT CRYPTO VERIFIED");
+            arcRow.appendChild(el("span", "badge " + (arc.cryptographicallyVerified ? "st-ok" : "st-warn"), vLvl));
+        }
+        dom.arcContainer.appendChild(arcRow);
         if (arc.note) dom.arcContainer.appendChild(el("div", "muted", arc.note));
         if (arc.sealStatuses && arc.sealStatuses.length) {
             dom.arcContainer.appendChild(el("div", "record", arc.sealStatuses.join("\n")));
@@ -1190,17 +1257,54 @@
             dom.rdapContainer.appendChild(tbl);
         }
 
-        // Live DNS
+        // Live DNS & Independent DMARC/SPF Evaluation
         const dns = r.liveDns || {};
+        const dmarcEval = auth.dmarcEvaluation || null;
         dom.dnsTargetDomain.textContent = "DOMAIN: " + (dns.targetDomain || "--");
         clearNode(dom.liveDnsContainer);
+
+        if (dmarcEval) {
+            const box = el("div", "auth-card");
+            box.style.marginBottom = "8px";
+            const h = el("div", "auth-card-head");
+            h.appendChild(el("span", "sec-title", "INDEPENDENT DMARC ALIGNMENT & MESSAGE EVALUATION (RFC 7489)"));
+            h.appendChild(el("span", "badge " + statusClass(dmarcEval.evaluationResult), "DMARC EVAL: " + (dmarcEval.evaluationResult || "INDETERMINATE")));
+            box.appendChild(h);
+            const summaryLine = "Policy Discovery: " + (dmarcEval.policyDiscoveryStatus || "--")
+                + (dmarcEval.effectivePolicy ? (" (effective p=" + dmarcEval.effectivePolicy + ")") : "")
+                + " | SPF[auth=" + (dmarcEval.spfAuthStatus || "NONE")
+                + ", aligned(" + (dmarcEval.aspfMode || "r") + ")=" + Boolean(dmarcEval.spfAligned)
+                + " -> " + (dmarcEval.spfDmarcPass ? "PASS" : "FAIL") + "]"
+                + " | DKIM[auth=" + Boolean(dmarcEval.dkimAuthenticated)
+                + ", aligned(" + (dmarcEval.adkimMode || "r") + ")=" + Boolean(dmarcEval.dkimAligned)
+                + " -> " + (dmarcEval.dkimDmarcPass ? "PASS" : "FAIL") + "]";
+            box.appendChild(el("div", "record", summaryLine + "\n" + (dmarcEval.explanation || "")));
+            dom.liveDnsContainer.appendChild(box);
+        }
+
         if (dns.airGapped) {
             dom.liveDnsContainer.appendChild(el("div", "empty", "AIR-GAPPED MODE: Live DNS TXT / MX / BIMI / DKIM queries skipped."));
             return;
         }
+        const spfEvalSummary = dns.spf
+            ? ((dns.spf.record || dns.spf.error || "Not found")
+                + (dns.spf.evaluationResult ? ("\nRFC 7208 Evaluation: " + dns.spf.evaluationResult
+                    + (dns.spf.evaluatedClientIp ? (" | Client IP: " + dns.spf.evaluatedClientIp) : "")
+                    + " | DNS Lookups: " + (dns.spf.dnsLookupCount ?? 0) + "/10"
+                    + (dns.spf.matchedMechanism ? (" | Matched: " + dns.spf.matchedMechanism) : "")
+                    + (dns.spf.unsupportedMechanisms && dns.spf.unsupportedMechanisms.length ? (" | Unsupported: " + dns.spf.unsupportedMechanisms.join(", ")) : "")
+                    + (dns.spf.evaluationNote ? (" | " + dns.spf.evaluationNote) : "")) : ""))
+            : "Not found";
+        const dmarcPolicySummary = dns.dmarc
+            ? ((dns.dmarc.record || dns.dmarc.error || "Not found")
+                + (dns.dmarc.found ? ("\nPublished Policy Only (not message pass/fail): p=" + dns.dmarc.policy
+                    + (dns.dmarc.subdomainPolicy ? (", sp=" + dns.dmarc.subdomainPolicy) : "")
+                    + ", adkim=" + (dns.dmarc.adkim || "r") + ", aspf=" + (dns.dmarc.aspf || "r")) : ""))
+            : "Not found";
+
         const blocks = [
-            ["SPF RECORD", dns.spf?.status, dns.spf?.record || dns.spf?.error || "Not found"],
-            ["DMARC RECORD", dns.dmarc?.status, dns.dmarc?.record || dns.dmarc?.error || "Not found"],
+            ["SPF RECORD & RFC 7208 EVALUATION", dns.spf?.evaluationResult || dns.spf?.status, spfEvalSummary],
+            ["DMARC DNS POLICY DISCOVERY (PUBLISHED RECORD ONLY)", dns.dmarc?.status, dmarcPolicySummary],
             ["MX RECORDS", dns.mxFound ? "PASS" : "WARN", (dns.mxRecords && dns.mxRecords.length) ? dns.mxRecords.join(" | ") : "No MX records found"],
             ["BIMI", dns.bimiFound ? "PASS" : "INFO", dns.bimiRecord || ("No BIMI record at " + (dns.bimiQueryHost || "--"))]
         ];
@@ -1309,7 +1413,7 @@
         const extraCss = state.highlightPreviewLinks
             ? "<style>a{outline:2px solid #ff4d5e !important;background:#fff0f0 !important;}form,input{outline:2px dashed #ff8a3d !important;}img{outline:2px dotted #4c8dff !important;}</style>"
             : "";
-        const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\';">';
+        const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; form-action \'none\'; base-uri \'none\';">';
         dom.sandboxedPreviewFrame.srcdoc = csp + extraCss + html;
     }
 
@@ -1438,7 +1542,7 @@
         btn.textContent = "TRACING...";
         clearNode(outEl);
         try {
-            const res = await fetch("/api/url/trace", {
+            const res = await apiFetch("/api/url/trace", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ url: rawUrl, airGapped: state.airGapped })
@@ -1677,7 +1781,7 @@
     // ---------- TAB 8: CASES ----------
     async function loadCases(selectId) {
         try {
-            const res = await fetch("/api/cases");
+            const res = await apiFetch("/api/cases");
             if (!res.ok) return;
             const list = await res.json();
             state.cases = Array.isArray(list) ? list : [];
@@ -1723,7 +1827,7 @@
 
     async function openCaseDetail(caseId) {
         try {
-            const res = await fetch("/api/cases/" + encodeURIComponent(caseId));
+            const res = await apiFetch("/api/cases/" + encodeURIComponent(caseId));
             if (!res.ok) throw new Error("Case not found");
             const rec = await res.json();
             state.selectedCaseId = rec.caseId;
@@ -1740,7 +1844,7 @@
         hideError();
         setBusy(true, "REOPENING " + caseId + "...");
         try {
-            const res = await fetch("/api/cases/" + encodeURIComponent(caseId) + "/analysis");
+            const res = await apiFetch("/api/cases/" + encodeURIComponent(caseId) + "/analysis");
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
             state.batchResult = null;
@@ -1830,7 +1934,7 @@
         saveBtn.type = "button";
         saveBtn.style.marginBottom = "14px";
         saveBtn.addEventListener("click", async () => {
-            const res = await fetch("/api/cases/" + encodeURIComponent(c.caseId) + "/verdict", {
+            const res = await apiFetch("/api/cases/" + encodeURIComponent(c.caseId) + "/verdict", {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -1871,7 +1975,7 @@
                     sel.appendChild(o);
                 });
                 sel.addEventListener("change", async () => {
-                    const res = await fetch("/api/cases/" + encodeURIComponent(c.caseId) + "/findings/" + encodeURIComponent(f.id), {
+                    const res = await apiFetch("/api/cases/" + encodeURIComponent(c.caseId) + "/findings/" + encodeURIComponent(f.id), {
                         method: "PUT",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ classification: sel.value })
@@ -1915,7 +2019,7 @@
         addNoteBtn.type = "button";
         addNoteBtn.addEventListener("click", async () => {
             if (!contentIn.value.trim()) return;
-            const res = await fetch("/api/cases/" + encodeURIComponent(c.caseId) + "/notes", {
+            const res = await apiFetch("/api/cases/" + encodeURIComponent(c.caseId) + "/notes", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ author: authorIn.value, content: contentIn.value })
@@ -2066,7 +2170,7 @@
         dom.abuseApiKeyInput.value = "";
         dom.settingsModal.hidden = false;
         try {
-            const res = await fetch("/api/settings");
+            const res = await apiFetch("/api/settings");
             if (res.ok) renderSettingsStatus(await res.json());
         } catch (err) {
             showError("Failed to read local settings: " + err.message);
@@ -2079,7 +2183,7 @@
 
     async function saveSettingsKeys(payload, toastMsg) {
         try {
-            const res = await fetch("/api/settings", {
+            const res = await apiFetch("/api/settings", {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(payload)
@@ -2101,7 +2205,7 @@
         dom.confirmShutdownBtn.disabled = true;
         dom.confirmShutdownBtn.textContent = "STOPPING...";
         try {
-            const res = await fetch("/api/shutdown", { method: "POST" });
+            const res = await apiFetch("/api/shutdown", { method: "POST" });
             if (!res.ok) {
                 const err = await res.json().catch(() => ({}));
                 throw new Error(err.error || ("HTTP " + res.status));
@@ -2255,7 +2359,7 @@
         });
         dom.deleteCaseBtn.addEventListener("click", async () => {
             if (!state.selectedCaseId) return;
-            const res = await fetch("/api/cases/" + encodeURIComponent(state.selectedCaseId), { method: "DELETE" });
+            const res = await apiFetch("/api/cases/" + encodeURIComponent(state.selectedCaseId), { method: "DELETE" });
             if (res.ok) {
                 showToast("CASE DELETED");
                 state.selectedCaseId = null;
@@ -2294,8 +2398,9 @@
         dom.confirmShutdownBtn.addEventListener("click", triggerServerShutdown);
 
         updateInputLineCount();
+        ensureCsrfToken(false).catch(() => {});
         loadCases();
-        fetch("/api/settings").then((r) => r.ok ? r.json() : null).then(renderSettingsStatus).catch(() => {});
+        apiFetch("/api/settings").then((r) => r.ok ? r.json() : null).then(renderSettingsStatus).catch(() => {});
     }
 
     init();

@@ -5,6 +5,7 @@ import com.eml.analyzer.model.AnalysisResult;
 import com.eml.analyzer.model.ArcValidationResult;
 import com.eml.analyzer.model.AuthProtocolStatus;
 import com.eml.analyzer.model.AuthResults;
+import com.eml.analyzer.model.DmarcEvaluationResult;
 import com.eml.analyzer.model.EvidenceCorrelation;
 import com.eml.analyzer.model.Finding;
 import com.eml.analyzer.model.ForensicTimelineEvent;
@@ -231,13 +232,37 @@ public class PiiRedactionService {
         }
 
         AuthResults auth = r.authenticationResults();
+        DmarcEvaluationResult dmarcEval = auth != null ? auth.dmarcEvaluation() : null;
+        DmarcEvaluationResult redactedDmarcEval = dmarcEval == null ? null : new DmarcEvaluationResult(
+                dmarcEval.fromDomain(),
+                dmarcEval.fromOrganizationalDomain(),
+                dmarcEval.policyDiscoveryStatus(),
+                dmarcEval.publishedPolicy(),
+                dmarcEval.effectivePolicy(),
+                dmarcEval.aspfMode(),
+                dmarcEval.adkimMode(),
+                dmarcEval.spfIdentityDomain(),
+                dmarcEval.spfAuthStatus(),
+                redactText(dmarcEval.spfAuthSource(), ctx),
+                dmarcEval.spfAuthenticated(),
+                dmarcEval.spfAligned(),
+                dmarcEval.spfDmarcPass(),
+                dmarcEval.authenticatedDkimDomains(),
+                dmarcEval.dkimAuthSource(),
+                dmarcEval.dkimAuthenticated(),
+                dmarcEval.dkimAligned(),
+                dmarcEval.dkimDmarcPass(),
+                dmarcEval.evaluationResult(),
+                redactText(dmarcEval.explanation(), ctx)
+        );
         AuthResults redactedAuth = auth == null ? null : new AuthResults(
                 redactAuthProto(auth.spf(), ctx),
                 redactAuthProto(auth.dkim(), ctx),
                 redactAuthProto(auth.dmarc(), ctx),
                 auth.rawAuthenticationHeaders() != null
                         ? auth.rawAuthenticationHeaders().stream().map(h -> redactText(h, ctx)).toList()
-                        : List.of()
+                        : List.of(),
+                redactedDmarcEval
         );
 
         ArcValidationResult arc = r.arcValidation();
@@ -246,7 +271,9 @@ public class PiiRedactionService {
                 arc.instanceCount(),
                 arc.chainValidationStatus(),
                 arc.sealStatuses() != null ? arc.sealStatuses().stream().map(s -> redactText(s, ctx)).toList() : List.of(),
-                redactText(arc.note(), ctx)
+                redactText(arc.note(), ctx),
+                arc.verificationLevel(),
+                arc.cryptographicallyVerified()
         );
 
         IocGraphData redactedGraph = redactGraph(r.iocGraph(), ctx);

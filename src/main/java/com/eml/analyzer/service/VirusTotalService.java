@@ -2,16 +2,22 @@ package com.eml.analyzer.service;
 
 import com.eml.analyzer.integration.LookupStatus;
 import com.eml.analyzer.model.VirusTotalResult;
+import com.eml.analyzer.security.BoundedHttpClientUtils;
 import com.eml.analyzer.util.IpAddressUtils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -22,8 +28,11 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class VirusTotalService {
 
+    private static final Logger log = LoggerFactory.getLogger(VirusTotalService.class);
+    private static final java.util.regex.Pattern SHA256_HEX = java.util.regex.Pattern.compile("^[a-fA-F0-9]{64}$");
     private static final int FREE_TIER_MAX_PER_MIN = 4;
     private static final long WINDOW_MS = 60_000L;
+    private static final int MAX_CACHE_ENTRIES = 1_024;
 
     private final String staticApiKey;
     private final LocalConfigService configService;
@@ -40,6 +49,7 @@ public class VirusTotalService {
         this.objectMapper = objectMapper;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(2500))
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
     }
 
@@ -49,7 +59,21 @@ public class VirusTotalService {
         this.objectMapper = objectMapper;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(2500))
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        httpClient.shutdown();
+        try {
+            if (!httpClient.awaitTermination(Duration.ofSeconds(2))) {
+                httpClient.shutdownNow();
+            }
+        } catch (InterruptedException ie) {
+            httpClient.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
     }
 
     private String resolveApiKey() {
@@ -70,8 +94,8 @@ public class VirusTotalService {
         String activeKey = resolveApiKey();
         if (activeKey.isBlank()) return VirusTotalResult.disabled("ip", ip);
         if (airGapped) return VirusTotalResult.skipped("ip", ip, LookupStatus.AIR_GAPPED, "Air-gapped mode active");
-        if (ip == null || ip.isBlank() || IpAddressUtils.isInternalIpv4(ip) || IpAddressUtils.isInternalIpv6(ip)) {
-            return VirusTotalResult.skipped("ip", ip, LookupStatus.NOT_APPLICABLE, "Private/loopback IP skipped");
+        if (ip == null || ip.isBlank() || !IpAddressUtils.isIpLiteral(ip) || IpAddressUtils.isInternalIpv4(ip) || IpAddressUtils.isInternalIpv6(ip)) {
+            return VirusTotalResult.skipped("ip", ip, LookupStatus.NOT_APPLICABLE, "Private/invalid IP skipped");
         }
 
         String cacheKey = "ip:" + ip;
@@ -82,9 +106,11 @@ public class VirusTotalService {
             return VirusTotalResult.skipped("ip", ip, LookupStatus.RATE_LIMITED, "Free-tier rate limit (4 req/min) reached");
         }
 
+        String encodedIp = URLEncoder.encode(ip.trim(), StandardCharsets.UTF_8);
         VirusTotalResult result = executeLookup(activeKey, "ip", ip,
-                "https://www.virustotal.com/api/v3/ip_addresses/" + ip,
-                "https://www.virustotal.com/gui/ip-address/" + ip);
+                "https://www.virustotal.com/api/v3/ip_addresses/" + encodedIp,
+                "https://www.virustotal.com/gui/ip-address/" + encodedIp);
+        if (cache.size() >= MAX_CACHE_ENTRIES) cache.clear();
         cache.put(cacheKey, result);
         return result;
     }
@@ -93,8 +119,8 @@ public class VirusTotalService {
         String activeKey = resolveApiKey();
         if (activeKey.isBlank()) return VirusTotalResult.disabled("file", sha256);
         if (airGapped) return VirusTotalResult.skipped("file", sha256, LookupStatus.AIR_GAPPED, "Air-gapped mode active");
-        if (sha256 == null || sha256.isBlank()) {
-            return VirusTotalResult.skipped("file", sha256, LookupStatus.NOT_APPLICABLE, "Empty SHA-256 hash");
+        if (sha256 == null || sha256.isBlank() || !SHA256_HEX.matcher(sha256.trim()).matches()) {
+            return VirusTotalResult.skipped("file", sha256, LookupStatus.NOT_APPLICABLE, "Invalid or empty SHA-256 hash");
         }
 
         String cacheKey = "file:" + sha256.toLowerCase();
@@ -108,6 +134,7 @@ public class VirusTotalService {
         VirusTotalResult result = executeLookup(activeKey, "file", sha256,
                 "https://www.virustotal.com/api/v3/files/" + sha256,
                 "https://www.virustotal.com/gui/file/" + sha256);
+        if (cache.size() >= MAX_CACHE_ENTRIES) cache.clear();
         cache.put(cacheKey, result);
         return result;
     }
@@ -122,7 +149,7 @@ public class VirusTotalService {
                     .GET()
                     .build();
 
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = httpClient.send(request, BoundedHttpClientUtils.boundedString());
             if (response.statusCode() == 404) {
                 return new VirusTotalResult(true, true, false, LookupStatus.NO_RESULT, type, target, 0, 0, 0, 0, 0, guiUrl, "Not observed in VirusTotal");
             }
@@ -142,7 +169,12 @@ public class VirusTotalService {
                 return new VirusTotalResult(true, true, true, status, type, target, malicious, suspicious, harmless, undetected, total, guiUrl, null);
             }
             return new VirusTotalResult(true, true, false, LookupStatus.LOOKUP_FAILED, type, target, 0, 0, 0, 0, 0, guiUrl, "HTTP " + response.statusCode());
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            log.debug("VirusTotal {} lookup interrupted for {}", type, target);
+            return new VirusTotalResult(true, true, false, LookupStatus.LOOKUP_FAILED, type, target, 0, 0, 0, 0, 0, guiUrl, "Lookup interrupted");
         } catch (Exception e) {
+            log.debug("VirusTotal {} lookup failed for {}: {}", type, target, e.toString());
             return new VirusTotalResult(true, true, false, LookupStatus.LOOKUP_FAILED, type, target, 0, 0, 0, 0, 0, guiUrl, "Lookup error: " + e.getClass().getSimpleName());
         }
     }
