@@ -1,0 +1,54 @@
+Return-Path: <billing@vendor-portal.example>
+Received: from mta.vendor-portal.example ([93.184.216.88])
+	by mx01.recipient-org.example with ESMTP id A1009;
+	Thu, 18 Dec 2026 02:40:00 +0000
+From: billing@vendor-portal.example
+To: ap@recipient-org.example
+Subject: =?UTF-8?B?0KTQsNC60YLRg9GA0LAg0Lgg0L/RgNC40LvQvtC30Lg=?=
+Date: Thu, 18 Dec 2026 02:40:00 +0000
+Message-ID: <20261218024000.09@vendor-portal.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="ATT_BND"
+
+--ATT_BND
+Content-Type: text/plain; charset="UTF-8"
+
+Attached encoded filename test artifacts.
+--ATT_BND
+Content-Type: application/pdf
+Content-Disposition: attachment; filename*=UTF-8'sr'%D0%A4%D0%B0%D0%BA%D1%82%D1%83%D1%80%D0%B0+2026.pdf
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjcKMSAwIG9iajw8Pj5lbmRvYmoKJSVFT0YK
+--ATT_BND
+Content-Type: application/pdf
+Content-Disposition: attachment;
+	filename*0*=UTF-8''%D0%A3%D0%B3%D0%BE%D0%B2%D0%BE%D1%80_;
+	filename*1*=%D0%90%D0%BD%D0%B5%D0%BA%D1%81;
+	filename*2=".pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjcKMSAwIG9iajw8Pj5lbmRvYmoKJSVFT0YK
+--ATT_BND
+Content-Type: application/pdf; name="=?UTF-8?B?0JjQt9Cy0LXRiNGC0LDRmF9RNC5wZGY=?="
+Content-Disposition: attachment; filename="=?UTF-8?B?0JjQt9Cy0LXRiNGC0LDRmF9RNC5wZGY=?="
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjcKMSAwIG9iajw8Pj5lbmRvYmoKJSVFT0YK
+--ATT_BND
+Content-Type: application/pdf
+Content-Disposition: attachment; filename="../../etc/Statement.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjcKMSAwIG9iajw8Pj5lbmRvYmoKJSVFT0YK
+--ATT_BND
+Content-Type: application/pdf
+Content-Disposition: attachment; filename="Statement.pdf"
+Content-Transfer-Encoding: base64
+
+TVqQAAMAAABQRQAA
+--ATT_BND
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="empty_placeholder.bin"
+
+--ATT_BND--

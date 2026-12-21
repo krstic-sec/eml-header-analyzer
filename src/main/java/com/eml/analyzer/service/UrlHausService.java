@@ -12,13 +12,17 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -31,9 +35,21 @@ public class UrlHausService {
     private static final java.util.regex.Pattern SHA256_HEX = java.util.regex.Pattern.compile("^[a-fA-F0-9]{64}$");
 
     private static final int MAX_CACHE_ENTRIES = 1_024;
+    public static final long CACHE_TTL_MS = 300_000L;
+
+    public record RawHttpReply(int statusCode, String body) {}
+
+    @FunctionalInterface
+    public interface UrlHausTransport {
+        RawHttpReply postForm(String endpoint, String formBody) throws Exception;
+    }
+
+    private record CachedItem(UrlHausResult result, long expiresAtMillis) {}
+
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
-    private final Map<String, UrlHausResult> cache = new ConcurrentHashMap<>();
+    private final UrlHausTransport transport;
+    private final Map<String, CachedItem> cache = new ConcurrentHashMap<>();
     private final boolean liveEnabled;
 
     @Autowired
@@ -41,20 +57,40 @@ public class UrlHausService {
             ObjectMapper objectMapper,
             @Value("${app.enrichment.live-enabled:true}") boolean liveEnabled
     ) {
-        this.objectMapper = objectMapper;
-        this.liveEnabled = liveEnabled;
-        this.httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofMillis(2500))
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build();
+        this(objectMapper, liveEnabled, null);
     }
 
     public UrlHausService(ObjectMapper objectMapper) {
-        this(objectMapper, true);
+        this(objectMapper, true, null);
+    }
+
+    public UrlHausService(ObjectMapper objectMapper, boolean liveEnabled, UrlHausTransport customTransport) {
+        this.objectMapper = objectMapper;
+        this.liveEnabled = liveEnabled;
+        this.httpClient = customTransport == null
+                ? HttpClient.newBuilder()
+                        .connectTimeout(Duration.ofMillis(2500))
+                        .followRedirects(HttpClient.Redirect.NEVER)
+                        .build()
+                : null;
+        this.transport = customTransport != null ? customTransport : this::defaultPostForm;
+    }
+
+    private RawHttpReply defaultPostForm(String endpoint, String formBody) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(endpoint))
+                .timeout(Duration.ofMillis(3000))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .header("User-Agent", "EmailForensicsWorkbench/2.0")
+                .POST(HttpRequest.BodyPublishers.ofString(formBody))
+                .build();
+        HttpResponse<String> response = httpClient.send(request, BoundedHttpClientUtils.boundedString());
+        return new RawHttpReply(response.statusCode(), response.body());
     }
 
     @PreDestroy
     public void shutdown() {
+        if (httpClient == null) return;
         httpClient.shutdown();
         try {
             if (!httpClient.awaitTermination(Duration.ofSeconds(2))) {
@@ -72,7 +108,7 @@ public class UrlHausService {
         if (rawUrl == null || rawUrl.isBlank()) return UrlHausResult.skipped("url", LookupStatus.NOT_APPLICABLE, "Empty URL");
 
         String key = "url:" + rawUrl;
-        UrlHausResult cached = cache.get(key);
+        UrlHausResult cached = getValidCached(key);
         if (cached != null) return cached;
 
         UrlHausResult result = postQuery(
@@ -80,8 +116,7 @@ public class UrlHausService {
                 "url=" + URLEncoder.encode(rawUrl, StandardCharsets.UTF_8),
                 "url"
         );
-        if (cache.size() >= MAX_CACHE_ENTRIES) cache.clear();
-        cache.put(key, result);
+        cacheIfDefinitive(key, result);
         return result;
     }
 
@@ -93,7 +128,7 @@ public class UrlHausService {
         }
 
         String key = "sha256:" + sha256.toLowerCase();
-        UrlHausResult cached = cache.get(key);
+        UrlHausResult cached = getValidCached(key);
         if (cached != null) return cached;
 
         UrlHausResult result = postQuery(
@@ -101,24 +136,36 @@ public class UrlHausService {
                 "sha256_hash=" + URLEncoder.encode(sha256, StandardCharsets.UTF_8),
                 "payload"
         );
-        if (cache.size() >= MAX_CACHE_ENTRIES) cache.clear();
-        cache.put(key, result);
+        cacheIfDefinitive(key, result);
         return result;
     }
 
-    private UrlHausResult postQuery(String endpoint, String formBody, String queryType) {
-        try {
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(endpoint))
-                    .timeout(Duration.ofMillis(3000))
-                    .header("Content-Type", "application/x-www-form-urlencoded")
-                    .header("User-Agent", "EmailForensicsWorkbench/2.0")
-                    .POST(HttpRequest.BodyPublishers.ofString(formBody))
-                    .build();
+    private UrlHausResult getValidCached(String key) {
+        CachedItem item = cache.get(key);
+        if (item == null) return null;
+        long now = System.currentTimeMillis();
+        if (now >= item.expiresAtMillis()) {
+            cache.remove(key, item);
+            return null;
+        }
+        return item.result().asCachedHit((item.expiresAtMillis() - now) / 1000L);
+    }
 
-            HttpResponse<String> response = httpClient.send(request, BoundedHttpClientUtils.boundedString());
+    private void cacheIfDefinitive(String key, UrlHausResult res) {
+        if (res != null && res.lookupStatus().isCompletedTelemetry()) {
+            if (cache.size() >= MAX_CACHE_ENTRIES) cache.clear();
+            cache.put(key, new CachedItem(res, System.currentTimeMillis() + CACHE_TTL_MS));
+        }
+    }
+
+    private UrlHausResult postQuery(String endpoint, String formBody, String queryType) {
+        String ts = DateTimeFormatter.ISO_INSTANT.format(Instant.now());
+        long ttlSec = CACHE_TTL_MS / 1000L;
+        try {
+            RawHttpReply response = transport.postForm(endpoint, formBody);
             if (response.statusCode() == 429) {
-                return new UrlHausResult(true, false, LookupStatus.RATE_LIMITED, queryType, "RATE_LIMITED", null, List.of(), null, "HTTP 429");
+                return new UrlHausResult(true, false, LookupStatus.RATE_LIMITED, queryType,
+                        "RATE_LIMITED", null, List.of(), null, "HTTP 429", ts, false, null);
             }
             if (response.statusCode() == 200 && response.body() != null) {
                 JsonNode json = objectMapper.readTree(response.body());
@@ -134,18 +181,27 @@ public class UrlHausService {
                             if (!t.isNull()) tags.add(t.asText());
                         }
                     }
-                    return new UrlHausResult(true, true, LookupStatus.MALICIOUS, queryType, urlStatus, threat, tags, ref, null);
+                    return new UrlHausResult(true, true, LookupStatus.MALICIOUS, queryType,
+                            urlStatus, threat, tags, ref, null, ts, false, ttlSec);
                 }
-                return new UrlHausResult(true, false, LookupStatus.NO_RESULT, queryType, qStatus.isBlank() ? "no_results" : qStatus, null, List.of(), null, null);
+                return new UrlHausResult(true, false, LookupStatus.NO_RESULT, queryType,
+                        qStatus.isBlank() ? "no_results" : qStatus, null, List.of(), null, null, ts, false, ttlSec);
             }
-            return new UrlHausResult(true, false, LookupStatus.LOOKUP_FAILED, queryType, "HTTP_" + response.statusCode(), null, List.of(), null, "HTTP " + response.statusCode());
+            return new UrlHausResult(true, false, LookupStatus.LOOKUP_FAILED, queryType,
+                    "HTTP_" + response.statusCode(), null, List.of(), null, "HTTP " + response.statusCode(), ts, false, null);
+        } catch (HttpTimeoutException | SocketTimeoutException te) {
+            log.debug("URLhaus {} lookup timed out: {}", queryType, te.toString());
+            return new UrlHausResult(true, false, LookupStatus.TIMEOUT, queryType,
+                    "TIMEOUT", null, List.of(), null, "URLhaus request timed out", ts, false, null);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             log.debug("URLhaus {} lookup interrupted", queryType);
-            return new UrlHausResult(true, false, LookupStatus.LOOKUP_FAILED, queryType, "INTERRUPTED", null, List.of(), null, "Interrupted");
+            return new UrlHausResult(true, false, LookupStatus.TIMEOUT, queryType,
+                    "TIMEOUT", null, List.of(), null, "Lookup timed out / interrupted", ts, false, null);
         } catch (Exception e) {
             log.debug("URLhaus {} lookup failed: {}", queryType, e.toString());
-            return new UrlHausResult(true, false, LookupStatus.LOOKUP_FAILED, queryType, "ERROR", null, List.of(), null, e.getClass().getSimpleName());
+            return new UrlHausResult(true, false, LookupStatus.LOOKUP_FAILED, queryType,
+                    "ERROR", null, List.of(), null, e.getClass().getSimpleName(), ts, false, null);
         }
     }
 }

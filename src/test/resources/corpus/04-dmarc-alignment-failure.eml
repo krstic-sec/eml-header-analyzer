@@ -1,0 +1,15 @@
+Return-Path: <bounces@mailer.thirdparty-esp.example>
+Received: from out.mailer.thirdparty-esp.example ([93.184.216.55])
+	by mx01.recipient-org.example with ESMTPS id A1004;
+	Thu, 18 Dec 2026 02:15:03 +0000
+Authentication-Results: mx01.recipient-org.example; spf=pass smtp.mailfrom=bounces@mailer.thirdparty-esp.example; dkim=pass header.d=mailer.thirdparty-esp.example; dmarc=fail header.from=strict-bank.example
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=mailer.thirdparty-esp.example; s=esp1; h=from:to:subject:date:message-id; bh=KtIPWxkxdL73rD+OIrDzNbSC4JfyaJ0COmxQqaS0OIk=; b=OCAaZfuckRT/BERCApW25Q/oxavMPdlu+7gZl+bmfrBthl044GlRu3T2lgFQqiqKNBimKy1HFeDPkxnz/J/JdMyWI98SDKkd1sAfBCZxCbJexUA6YY4Wjnf5coZxKCg3fnlDkFeRTM+3OuRfWSs5hNI+pIyJHPPVQM8YddNypH6voIPyjzNJroU4z/W9NzNTuLMQI+uecX1m1DkmuL4MPYaghzVuC/PrgLZnUl4w3waiqWthqc+nis2LgYXJnhNTYuqIkljUBEnspRyInmHgd814wOFlRTB+4sIsAHx7o7MLdPmVDCizA6cQCRGqlobazJ3DWAc4D+ORvbR8ooiNsA==
+From: "Strict Bank Treasury" <treasury@strict-bank.example>
+To: finance@recipient-org.example
+Subject: Monthly Treasury Statement
+Date: Thu, 18 Dec 2026 02:15:00 +0000
+Message-ID: <20261218021500.44@mailer.thirdparty-esp.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="UTF-8"
+
+Your corporate card statement is ready for review.

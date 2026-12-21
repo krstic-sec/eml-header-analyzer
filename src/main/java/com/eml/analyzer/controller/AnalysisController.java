@@ -12,7 +12,11 @@ import com.eml.analyzer.security.UploadSecurityValidator;
 import com.eml.analyzer.security.UploadSecurityValidator.ValidatedUpload;
 import com.eml.analyzer.service.BatchCorrelationService;
 import com.eml.analyzer.service.EmlHeaderParserService;
+import com.eml.analyzer.service.EvidenceCustodyService;
 import com.eml.analyzer.service.PiiRedactionService;
+import com.eml.analyzer.service.ReportExportService;
+import com.eml.analyzer.service.ReportExportService.GeneratedReportArtifact;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -41,6 +45,29 @@ public class AnalysisController {
     private final PiiRedactionService piiRedactionService;
     private final UploadSecurityValidator uploadValidator;
     private final AnalysisResourceCoordinator resourceCoordinator;
+    private final ReportExportService reportExportService;
+    private final EvidenceCustodyService evidenceCustodyService;
+
+    @Autowired
+    public AnalysisController(
+            EmlHeaderParserService parserService,
+            BatchCorrelationService batchService,
+            SsrfSafeUrlChecker urlChecker,
+            PiiRedactionService piiRedactionService,
+            UploadSecurityValidator uploadValidator,
+            AnalysisResourceCoordinator resourceCoordinator,
+            ReportExportService reportExportService,
+            EvidenceCustodyService evidenceCustodyService
+    ) {
+        this.parserService = parserService;
+        this.batchService = batchService;
+        this.urlChecker = urlChecker;
+        this.piiRedactionService = piiRedactionService;
+        this.uploadValidator = uploadValidator;
+        this.resourceCoordinator = resourceCoordinator;
+        this.reportExportService = reportExportService;
+        this.evidenceCustodyService = evidenceCustodyService;
+    }
 
     public AnalysisController(
             EmlHeaderParserService parserService,
@@ -50,12 +77,16 @@ public class AnalysisController {
             UploadSecurityValidator uploadValidator,
             AnalysisResourceCoordinator resourceCoordinator
     ) {
-        this.parserService = parserService;
-        this.batchService = batchService;
-        this.urlChecker = urlChecker;
-        this.piiRedactionService = piiRedactionService;
-        this.uploadValidator = uploadValidator;
-        this.resourceCoordinator = resourceCoordinator;
+        this(
+                parserService,
+                batchService,
+                urlChecker,
+                piiRedactionService,
+                uploadValidator,
+                resourceCoordinator,
+                null,
+                null
+        );
     }
 
     public record RedirectCheckRequest(String url, Boolean airGapped) {}
@@ -143,42 +174,64 @@ public class AnalysisController {
 
     @PostMapping(value = "/export/markdown", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<byte[]> exportMarkdown(@RequestBody RawHeaderRequest request) {
-        AnalysisResult res = runForExport(request);
-        String base = stripEml(res.sourceName());
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + base + "-report.md\"")
-                .contentType(new MediaType("text", "markdown", StandardCharsets.UTF_8))
-                .body(res.markdownReport().getBytes(StandardCharsets.UTF_8));
+        return buildDirectExportResponse(request, "MARKDOWN", new MediaType("text", "markdown", StandardCharsets.UTF_8));
     }
 
     @PostMapping(value = "/export/stix", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<byte[]> exportStix(@RequestBody RawHeaderRequest request) {
-        AnalysisResult res = runForExport(request);
-        String base = stripEml(res.sourceName());
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + base + "-stix21.json\"")
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(res.stixBundleJson().getBytes(StandardCharsets.UTF_8));
+        return buildDirectExportResponse(request, "STIX_2_1", MediaType.APPLICATION_JSON);
     }
 
     @PostMapping(value = "/export/yara", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<byte[]> exportYara(@RequestBody RawHeaderRequest request) {
-        AnalysisResult res = runForExport(request);
-        String base = stripEml(res.sourceName());
-        return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + base + ".yar\"")
-                .contentType(MediaType.TEXT_PLAIN)
-                .body(res.yaraRule().getBytes(StandardCharsets.UTF_8));
+        return buildDirectExportResponse(request, "YARA", MediaType.TEXT_PLAIN);
     }
 
     @PostMapping(value = "/export/postfix", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<byte[]> exportPostfix(@RequestBody RawHeaderRequest request) {
+        return buildDirectExportResponse(request, "POSTFIX", MediaType.TEXT_PLAIN);
+    }
+
+    private ResponseEntity<byte[]> buildDirectExportResponse(
+            RawHeaderRequest request,
+            String format,
+            MediaType contentType
+    ) {
         AnalysisResult res = runForExport(request);
+        if (reportExportService != null) {
+            GeneratedReportArtifact artifact = reportExportService.buildExportArtifact(
+                    res, res.evidenceIntegrity(), format);
+            if (evidenceCustodyService != null && artifact.manifest().evidenceId() != null) {
+                evidenceCustodyService.recordReportExported(artifact.manifest());
+            }
+            ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + artifact.filename() + "\"")
+                    .header("X-Report-SHA256", artifact.manifest().reportSha256())
+                    .header("X-Report-Manifest-ID", artifact.manifest().manifestId())
+                    .contentType(contentType);
+            if (artifact.manifest().evidenceId() != null) {
+                builder.header("X-Evidence-ID", artifact.manifest().evidenceId());
+            }
+            return builder.body(artifact.utf8Bytes());
+        }
+
         String base = stripEml(res.sourceName());
+        String fallbackPayload = switch (format) {
+            case "MARKDOWN" -> res.markdownReport();
+            case "STIX_2_1" -> res.stixBundleJson();
+            case "YARA" -> res.yaraRule();
+            default -> res.postfixRules();
+        };
+        String suffix = switch (format) {
+            case "MARKDOWN" -> "-report.md";
+            case "STIX_2_1" -> "-stix21.json";
+            case "YARA" -> ".yar";
+            default -> "-postfix.cf";
+        };
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + base + "-postfix.cf\"")
-                .contentType(MediaType.TEXT_PLAIN)
-                .body(res.postfixRules().getBytes(StandardCharsets.UTF_8));
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + base + suffix + "\"")
+                .contentType(contentType)
+                .body(fallbackPayload.getBytes(StandardCharsets.UTF_8));
     }
 
     private AnalysisResult runForExport(RawHeaderRequest request) {

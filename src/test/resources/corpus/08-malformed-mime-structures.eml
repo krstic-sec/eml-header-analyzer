@@ -1,0 +1,24 @@
+Return-Path: <sender@legacy-system.example>
+Received: from mta.legacy-system.example ([93.184.216.77])
+	by mx01.recipient-org.example with ESMTP id A1008;
+	Thu, 18 Dec 2026 02:35:00 +0000
+From: sender@legacy-system.example
+To: ops@recipient-org.example
+Subject: Malformed MIME Diagnostic Sample
+Date: Thu, 18 Dec 2026 02:35:00 +0000
+Message-ID: <20261218023500.08@legacy-system.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="BROKEN_BND"
+
+--BROKEN_BND   
+Content-Type: not_a_valid_mime_token; charset="x-nonexistent-charset-99"
+Content-Transfer-Encoding: quoted-printable
+
+Line with soft break and trailing spaces=   
+and literal invalid escape =ZZ plus link https://status.legacy-system.example/check=
+--BROKEN_BND
+Content-Type: application/pdf
+Content-Disposition: attachment; filename="truncated.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjcK%

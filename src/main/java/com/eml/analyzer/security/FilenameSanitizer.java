@@ -76,6 +76,10 @@ public final class FilenameSanitizer {
         return trimmed.length() > 180 ? trimmed.substring(0, 180) : trimmed;
     }
 
+    private static final Pattern UUID_V4_OR_CANONICAL = Pattern.compile(
+            "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    );
+
     public static String sanitizeCaseId(String caseId) {
         if (caseId == null || !caseId.matches("^[A-Za-z0-9_-]{4,64}$")) {
             throw new IllegalArgumentException("Invalid case identifier format.");
@@ -85,6 +89,20 @@ public final class FilenameSanitizer {
             throw new IllegalArgumentException("Reserved case identifier rejected.");
         }
         return caseId;
+    }
+
+    public static String sanitizeEvidenceId(String evidenceId) {
+        if (evidenceId == null || evidenceId.isBlank()) {
+            throw new IllegalArgumentException("Evidence identifier is required.");
+        }
+        if (evidenceId.contains("..") || evidenceId.indexOf('/') >= 0 || evidenceId.indexOf('\\') >= 0 || evidenceId.indexOf('\0') >= 0) {
+            throw new SecurityException("Path traversal attempt in evidence identifier blocked.");
+        }
+        String trimmed = evidenceId.trim();
+        if (!UUID_V4_OR_CANONICAL.matcher(trimmed).matches()) {
+            throw new IllegalArgumentException("Invalid evidence identifier format (expected RFC 4122 UUID).");
+        }
+        return trimmed.toLowerCase(Locale.ROOT);
     }
 
     public static Path resolveSafeChild(Path baseDir, String filename) {

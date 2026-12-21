@@ -56,6 +56,10 @@ public class DnsForensicsService {
     public static final int SPF_MAX_RECURSION_DEPTH = 12;
 
     private static final int MAX_CACHE_ENTRIES = 1_024;
+    public static final long CACHE_TTL_MS = 300_000L;
+
+    private record CachedDnsRecords(List<String> records, long expiresAtMillis) {}
+    private record CachedSpamhaus(SpamhausResult result, long expiresAtMillis) {}
 
     private static final Pattern SAFE_DNS_QNAME = Pattern.compile(
             "^[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?(?:\\.[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?)+$"
@@ -71,8 +75,8 @@ public class DnsForensicsService {
         List<String> query(String host, String type) throws Exception;
     }
 
-    private final Map<String, List<String>> recordCache = new ConcurrentHashMap<>();
-    private final Map<String, SpamhausResult> spamhausCache = new ConcurrentHashMap<>();
+    private final Map<String, CachedDnsRecords> recordCache = new ConcurrentHashMap<>();
+    private final Map<String, CachedSpamhaus> spamhausCache = new ConcurrentHashMap<>();
     private final DnsRecordResolver resolver;
     private final boolean liveEnabled;
 
@@ -154,8 +158,14 @@ public class DnsForensicsService {
             return new SpamhausResult(ip, false, false, LookupStatus.DISABLED, List.of(), "Offline test mode");
         }
 
-        SpamhausResult cached = spamhausCache.get(ip);
-        if (cached != null) return cached;
+        CachedSpamhaus cachedItem = spamhausCache.get(ip);
+        long nowMs = System.currentTimeMillis();
+        if (cachedItem != null) {
+            if (nowMs < cachedItem.expiresAtMillis()) {
+                return cachedItem.result().asCachedHit((cachedItem.expiresAtMillis() - nowMs) / 1000L);
+            }
+            spamhausCache.remove(ip, cachedItem);
+        }
 
         String[] parts = ip.split("\\.");
         if (parts.length != 4) {
@@ -177,12 +187,19 @@ public class DnsForensicsService {
             String desc = listed
                     ? "LISTED_ON_SPAMHAUS (" + String.join(", ", validListingCodes) + ")"
                     : (resolverBlocked ? "Public DNS resolver blocked by Spamhaus policy (127.255.255.x)" : "Not listed on Spamhaus ZEN");
-            SpamhausResult result = new SpamhausResult(ip, true, listed, status, validListingCodes, desc);
-            if (spamhausCache.size() >= MAX_CACHE_ENTRIES) spamhausCache.clear();
-            spamhausCache.put(ip, result);
+            String ts = java.time.format.DateTimeFormatter.ISO_INSTANT.format(java.time.Instant.now());
+            SpamhausResult result = new SpamhausResult(ip, true, listed, status, validListingCodes, desc,
+                    ts, false, status.isCompletedTelemetry() ? CACHE_TTL_MS / 1000L : null);
+            if (status.isCompletedTelemetry()) {
+                if (spamhausCache.size() >= MAX_CACHE_ENTRIES) spamhausCache.clear();
+                spamhausCache.put(ip, new CachedSpamhaus(result, System.currentTimeMillis() + CACHE_TTL_MS));
+            }
             return result;
         } catch (Exception e) {
-            return new SpamhausResult(ip, true, false, LookupStatus.LOOKUP_FAILED, List.of(), "DNSBL lookup failed: " + shortError(e));
+            boolean timedOut = isTimeoutException(e);
+            return new SpamhausResult(ip, true, false,
+                    timedOut ? LookupStatus.TIMEOUT : LookupStatus.LOOKUP_FAILED,
+                    List.of(), (timedOut ? "DNSBL lookup timed out: " : "DNSBL lookup failed: ") + shortError(e));
         }
     }
 
@@ -945,14 +962,39 @@ public class DnsForensicsService {
         }
         String cleanHost = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
         String key = type.toUpperCase(Locale.ROOT) + ":" + cleanHost.toLowerCase(Locale.ROOT);
-        List<String> cached = recordCache.get(key);
-        if (cached != null) return cached;
+        CachedDnsRecords cached = recordCache.get(key);
+        long nowMs = System.currentTimeMillis();
+        if (cached != null) {
+            if (nowMs < cached.expiresAtMillis()) {
+                return cached.records();
+            }
+            recordCache.remove(key, cached);
+        }
 
         List<String> resolved = resolver.query(cleanHost, type.toUpperCase(Locale.ROOT));
         List<String> immutable = resolved != null ? List.copyOf(resolved) : List.of();
         if (recordCache.size() >= MAX_CACHE_ENTRIES) recordCache.clear();
-        recordCache.put(key, immutable);
+        recordCache.put(key, new CachedDnsRecords(immutable, nowMs + CACHE_TTL_MS));
         return immutable;
+    }
+
+    public boolean isDnsRecordCached(String host, String type) {
+        if (host == null || type == null) return false;
+        String cleanHost = host.endsWith(".") ? host.substring(0, host.length() - 1) : host;
+        String key = type.toUpperCase(Locale.ROOT) + ":" + cleanHost.toLowerCase(Locale.ROOT);
+        CachedDnsRecords cached = recordCache.get(key);
+        return cached != null && System.currentTimeMillis() < cached.expiresAtMillis();
+    }
+
+    private static boolean isTimeoutException(Throwable e) {
+        Throwable cur = e;
+        while (cur != null) {
+            if (cur instanceof java.net.SocketTimeoutException) return true;
+            String msg = cur.getMessage();
+            if (msg != null && msg.toLowerCase(Locale.ROOT).contains("timed out")) return true;
+            cur = cur.getCause();
+        }
+        return false;
     }
 
     private List<String> queryJndiDnsRecords(String cleanHost, String type) throws Exception {

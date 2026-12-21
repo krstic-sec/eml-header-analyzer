@@ -4,29 +4,40 @@ import com.eml.analyzer.model.AddressInfo;
 import com.eml.analyzer.model.AnalysisResult;
 import com.eml.analyzer.model.ArcValidationResult;
 import com.eml.analyzer.model.AttachmentInfo;
+import com.eml.analyzer.model.AuditChainStatus;
 import com.eml.analyzer.model.AuthProtocolStatus;
 import com.eml.analyzer.model.DkimVerificationResult;
 import com.eml.analyzer.model.DmarcEvaluationResult;
 import com.eml.analyzer.model.EvidenceCorrelation;
+import com.eml.analyzer.model.EvidenceIntegrityStatus;
+import com.eml.analyzer.model.EvidenceIntegritySummary;
 import com.eml.analyzer.model.ExtractedLink;
 import com.eml.analyzer.model.Finding;
 import com.eml.analyzer.model.ForensicTimelineEvent;
 import com.eml.analyzer.model.IpEnrichment;
 import com.eml.analyzer.model.IpEntry;
 import com.eml.analyzer.model.LiveDnsReport;
+import com.eml.analyzer.model.LookupProvenance;
 import com.eml.analyzer.model.MitreTechnique;
 import com.eml.analyzer.model.RdapDomainInfo;
 import com.eml.analyzer.model.ReceivedHop;
+import com.eml.analyzer.model.ReportIntegrityManifest;
+import com.eml.analyzer.security.FilenameSanitizer;
+import com.eml.analyzer.util.ApplicationVersion;
+import com.eml.analyzer.util.CustodyHashChain;
+import com.eml.analyzer.util.EmailHeaderUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -34,32 +45,86 @@ import java.util.stream.Collectors;
 
 /**
  * Unified export engine generating:
- * - Markdown Investigation Report (.md)
- * - Validated STIX 2.1 JSON Bundle (with Cyber Observables, Indicators, Relationships, and Report)
- * - YARA Rule Suggestion (.yar — marked for analyst review)
- * - Postfix Blocking Rules Suggestion (.cf — marked for analyst review, never auto-applied)
+ * <ul>
+ *   <li>Markdown Investigation Report ({@code .md})</li>
+ *   <li>Validated STIX 2.1 JSON Bundle (Cyber Observables, Indicators, Relationships, and Report)</li>
+ *   <li>YARA Rule Suggestion ({@code .yar} — marked for analyst review)</li>
+ *   <li>Postfix Blocking Rules Suggestion ({@code .cf} — marked for analyst review, never auto-applied)</li>
+ *   <li>Detached {@link ReportIntegrityManifest} carrying the report's independent SHA-256 digest without circular self-hashing</li>
+ * </ul>
  */
 @Service
 public class ReportExportService {
 
+    public record GeneratedReportArtifact(
+            String format,
+            String filename,
+            String mediaType,
+            String content,
+            byte[] utf8Bytes,
+            ReportIntegrityManifest manifest
+    ) {}
+
     private final ObjectMapper mapper;
 
     public ReportExportService(ObjectMapper objectMapper) {
-        this.mapper = objectMapper.copy().enable(SerializationFeature.INDENT_OUTPUT);
+        this.mapper = objectMapper.copy()
+                .enable(SerializationFeature.INDENT_OUTPUT)
+                .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
     }
 
     public String generateMarkdown(AnalysisResult result) {
+        return generateMarkdown(result, CustodyHashChain.nowUtc());
+    }
+
+    public String generateMarkdown(AnalysisResult result, String reportGeneratedAtUtc) {
+        String effectiveReportTs = (reportGeneratedAtUtc == null || reportGeneratedAtUtc.isBlank())
+                ? CustodyHashChain.nowUtc()
+                : reportGeneratedAtUtc;
+        EvidenceIntegritySummary ev = resolveEvidenceSummary(result);
+
         StringBuilder md = new StringBuilder();
         md.append("# Email Forensics Workbench — Investigation Report\n\n");
         md.append("> ").append(escapeMd(result.socVerdict())).append("\n\n");
 
-        md.append("## Case Metadata\n\n");
+        md.append("## 1. Original Evidence & Integrity Verification\n\n");
+        md.append("> **Provenance Separation Notice:** Original evidence metadata (pre-decoding byte digest and acquisition record), ")
+                .append("explicit post-acquisition integrity verification results, derived forensic artifacts (decoded MIME parts, normalized URLs, ")
+                .append("defanged IoCs), and automated threat-assessment findings are maintained independently. ")
+                .append("Analysis completion never implies current storage integrity unless status is `INTEGRITY_VERIFIED`. ")
+                .append("Local SHA-256 audit chains are tamper-evident, not tamper-proof. ")
+                .append("This report's own SHA-256 digest is issued in a detached integrity manifest to prevent circular self-hashing.\n\n");
+
+        md.append("| Field | Value |\n| :--- | :--- |\n");
+        md.append("| **Evidence ID** | `").append(escapeInline(nonNull(ev.evidenceId()))).append("` |\n");
+        md.append("| **Associated Case ID** | `").append(escapeInline(nonNull(ev.caseId()))).append("` |\n");
+        md.append("| **Original Filename** | `").append(escapeInline(nonNull(ev.originalFilename()))).append("` |\n");
+        md.append("| **Original File Size** | `").append(ev.originalSizeBytes() > 0 ? ev.originalSizeBytes() + " bytes" : "—").append("` |\n");
+        md.append("| **Original SHA-256** | `").append(escapeInline(nonNull(ev.originalSha256())))
+                .append("` _(computed over exact original bytes prior to decoding/normalization)_ |\n");
+        String acqMethodDesc = ev.acquisitionMethod() != null
+                ? ev.acquisitionMethod().name() + (ev.byteRepresentation() != null ? " (" + ev.byteRepresentation() + ")" : "")
+                : "—";
+        md.append("| **Acquisition Method** | `").append(escapeInline(acqMethodDesc)).append("` |\n");
+        md.append("| **Acquisition Timestamp (UTC)** | `").append(escapeInline(nonNull(ev.acquiredAtUtc()))).append("` |\n");
+        md.append("| **Analysis Timestamp** | `").append(escapeInline(nonNull(ev.analyzedAtUtc()))).append("` |\n");
+        String integrityVal = ev.evidenceIntegrityStatus().name()
+                + (ev.lastIntegrityVerifiedAtUtc() != null ? " (verified at " + ev.lastIntegrityVerifiedAtUtc() + ")" : "");
+        String auditVal = ev.auditChainStatus().name()
+                + (ev.lastAuditVerifiedAtUtc() != null ? " (verified at " + ev.lastAuditVerifiedAtUtc() + ")" : "");
+        md.append("| **Original Evidence Integrity Status** | **`").append(escapeInline(integrityVal)).append("`** |\n");
+        md.append("| **Audit-Chain Verification Status** | **`").append(escapeInline(auditVal)).append("`** |\n");
+        md.append("| **Application Version** | `").append(escapeInline(nonNull(ev.applicationVersion()))).append("` |\n");
+        md.append("| **Report Generation Timestamp (UTC)** | `").append(escapeInline(effectiveReportTs)).append("` |\n");
+
+        md.append("\n## 2. Case & Threat Assessment Metadata (Derived Analysis)\n\n");
         md.append("| Field | Value |\n| :--- | :--- |\n");
         md.append("| **Case ID** | `").append(escapeInline(nonNull(result.caseId()))).append("` |\n");
         md.append("| **Artifact** | `").append(escapeInline(result.sourceName())).append("` |\n");
-        md.append("| **Original Artifact SHA-256** | `").append(escapeInline(result.sha256())).append("` _(computed over raw original bytes prior to decoding/normalization)_ |\n");
         md.append("| **Risk Score** | **").append(result.riskScore()).append("/100 (").append(result.riskLevel()).append(")** |\n");
         md.append("| **Evidence Confidence** | **").append(result.riskAssessment().confidence()).append(" (").append(result.riskAssessment().confidenceScore()).append("%)** |\n");
+        md.append("| **Analysis Coverage** | **").append(nonNull(result.riskAssessment().coverage())).append(" (").append(result.riskAssessment().coverageScore()).append("% — ")
+                .append(result.riskAssessment().completedChecks()).append("/").append(result.riskAssessment().totalIntendedChecks()).append(" domains)** |\n");
         md.append("| **Automated Verdict** | `").append(result.riskAssessment().automatedVerdict()).append("` _(requires human analyst confirmation)_ |\n");
         md.append("| **Analysis Mode** | `").append(result.airGapped() ? "AIR-GAPPED (STATIC ONLY)" : "ONLINE ENRICHMENT").append("` |\n");
         md.append("| **PII Redaction** | `").append(result.piiRedacted() ? "ON (RECIPIENT & INTERNAL INFRA REDACTED)" : "OFF").append("` |\n");
@@ -68,7 +133,7 @@ public class ReportExportService {
         md.append("| **Subject** | ").append(escapeTable(result.subject())).append(" |\n");
 
         if (!result.correlations().isEmpty()) {
-            md.append("\n## Evidence Correlations\n\n");
+            md.append("\n## 3. Evidence Correlations\n\n");
             for (EvidenceCorrelation c : result.correlations()) {
                 md.append("- **[").append(c.severity()).append("] ").append(c.patternName()).append("** (")
                         .append(c.independentSignalCount()).append(" independent categories: `")
@@ -84,7 +149,7 @@ public class ReportExportService {
             }
         }
 
-        md.append("\n## Standardized Findings\n\n");
+        md.append("\n## Standardized Findings (Analysis Findings)\n\n");
         if (result.findings().isEmpty()) {
             md.append("- No anomalous findings detected.\n");
         } else {
@@ -184,21 +249,43 @@ public class ReportExportService {
         if (result.timeline() != null && !result.timeline().isEmpty()) {
             md.append("\n## Forensic Timeline\n\n");
             md.append("| # | Category | Timestamp | Actor | Summary |\n| :---: | :--- | :--- | :--- | :--- |\n");
-            for (ForensicTimelineEvent ev : result.timeline()) {
-                md.append("| #").append(ev.sequence())
-                        .append(" | `").append(escapeInline(ev.timeCategory())).append("`")
-                        .append(" | `").append(escapeInline(nonNull(ev.timestamp()))).append("`")
-                        .append(" | `").append(escapeInline(nonNull(ev.actor()))).append("`")
-                        .append(" | ").append(escapeTable(ev.summary())).append(" |\n");
+            for (ForensicTimelineEvent evTl : result.timeline()) {
+                md.append("| #").append(evTl.sequence())
+                        .append(" | `").append(escapeInline(evTl.timeCategory())).append("`")
+                        .append(" | `").append(escapeInline(nonNull(evTl.timestamp()))).append("`")
+                        .append(" | `").append(escapeInline(nonNull(evTl.actor()))).append("`")
+                        .append(" | ").append(escapeTable(evTl.summary())).append(" |\n");
             }
         }
 
-        md.append("\n## Extracted Links (Defanged) & Attachments\n\n");
+        md.append("\n## Derived Forensic Artifacts — Extracted Links (Defanged) & Attachments\n\n");
+        if (ev.evidenceId() != null && !ev.evidenceId().isBlank()) {
+            md.append("_Parent Evidence ID: `").append(escapeInline(ev.evidenceId())).append("`_\n\n");
+        }
         for (ExtractedLink l : result.extractedLinks()) {
             md.append("- **").append(l.deceptiveMismatch() ? "DECEPTIVE" : "URL").append(":** `").append(escapeInline(l.defangedUrl())).append("` — ").append(escapeTable(l.note())).append("\n");
         }
         for (AttachmentInfo a : result.attachments()) {
-            md.append("- **ATTACHMENT (`").append(escapeInline(a.filename().replace("\u202E", "[U+202E]"))).append("`):** `SHA-256: ").append(a.sha256()).append("` — ").append(escapeTable(a.riskNote())).append("\n");
+            md.append("- **ATTACHMENT (`").append(escapeInline(a.filename().replace("\u202E", "[U+202E]"))).append("`):** `SHA-256: ").append(a.sha256()).append("` _(decoded payload digest)_ — ").append(escapeTable(a.riskNote())).append("\n");
+        }
+
+        if (result.externalLookups() != null && !result.externalLookups().isEmpty()) {
+            md.append("\n## External Lookup Provenance (Current DNS & Threat Intelligence)\n\n");
+            md.append("| Type | Queried Value | Source | State | Cached | TTL/Freshness | Result / Failure Detail |\n");
+            md.append("| :--- | :--- | :--- | :---: | :---: | :---: | :--- |\n");
+            for (LookupProvenance lp : result.externalLookups()) {
+                String ttlStr = lp.ttlSeconds() != null ? ("TTL " + lp.ttlSeconds() + "s") : "—";
+                String detail = lp.failureDetail() != null && !lp.failureDetail().isBlank()
+                        ? lp.returnedResult() + " (" + lp.failureDetail() + ")"
+                        : nonNull(lp.returnedResult());
+                md.append("| `").append(escapeInline(nonNull(lp.lookupType()))).append("`")
+                        .append(" | `").append(escapeInline(nonNull(lp.queriedValue()))).append("`")
+                        .append(" | ").append(escapeTable(lp.dataSource()))
+                        .append(" | `").append(lp.resultState() != null ? lp.resultState().name() : "UNKNOWN").append("`")
+                        .append(" | `").append(lp.cached() ? "YES" : "NO").append("`")
+                        .append(" | `").append(ttlStr).append("`")
+                        .append(" | ").append(escapeTable(detail)).append(" |\n");
+            }
         }
 
         return md.toString();
@@ -207,10 +294,18 @@ public class ReportExportService {
     /**
      * Generates a semantically valid STIX 2.1 JSON Bundle containing:
      * Identity, Cyber Observable Objects (ipv4-addr, domain-name, url, file),
-     * Indicator SDOs, Relationship SROs (based-on), and a summarizing Report SDO.
+     * Indicator SDOs, Relationship SROs (based-on), and a summarizing Report SDO
+     * annotated with non-circular evidence integrity provenance.
      */
     public String generateStix21Bundle(AnalysisResult result) {
-        String now = DateTimeFormatter.ISO_INSTANT.format(Instant.now());
+        return generateStix21Bundle(result, DateTimeFormatter.ISO_INSTANT.format(Instant.now()));
+    }
+
+    public String generateStix21Bundle(AnalysisResult result, String reportGeneratedAtUtc) {
+        String now = (reportGeneratedAtUtc == null || reportGeneratedAtUtc.isBlank())
+                ? DateTimeFormatter.ISO_INSTANT.format(Instant.now())
+                : reportGeneratedAtUtc;
+        EvidenceIntegritySummary ev = resolveEvidenceSummary(result);
         String identityId = "identity--" + UUID.randomUUID();
         List<Map<String, Object>> objects = new ArrayList<>();
         List<String> reportRefs = new ArrayList<>();
@@ -221,7 +316,7 @@ public class ReportExportService {
         identity.put("id", identityId);
         identity.put("created", now);
         identity.put("modified", now);
-        identity.put("name", "Email Forensics Workbench");
+        identity.put("name", "EML.FORENSICS v" + nonNull(ev.applicationVersion()));
         identity.put("identity_class", "system");
         objects.add(identity);
 
@@ -274,11 +369,26 @@ public class ReportExportService {
             }
         }
 
-        // Attachment & EML Files
-        addFileStix(objects, reportRefs, identityId, now, result.sourceName(), result.sha256(), result.riskScore() >= 50, result.mitreTechniques());
+        // Original EML & derived Attachment Files
+        addFileStix(objects, reportRefs, identityId, now, result.sourceName(), result.sha256(),
+                ev.originalSizeBytes(), result.riskScore() >= 50, result.mitreTechniques());
         for (AttachmentInfo att : result.attachments()) {
-            addFileStix(objects, reportRefs, identityId, now, att.filename().replace("\u202E", "[U+202E]"), att.sha256(), att.suspicious(), result.mitreTechniques());
+            addFileStix(objects, reportRefs, identityId, now, att.filename().replace("\u202E", "[U+202E]"),
+                    att.sha256(), att.sizeBytes(), att.suspicious(), result.mitreTechniques());
         }
+
+        Map<String, Object> integrityExt = new LinkedHashMap<>();
+        integrityExt.put("evidence_id", ev.evidenceId());
+        integrityExt.put("case_id", ev.caseId());
+        integrityExt.put("original_filename", ev.originalFilename());
+        integrityExt.put("original_size_bytes", ev.originalSizeBytes());
+        integrityExt.put("original_sha256", ev.originalSha256());
+        integrityExt.put("acquired_at_utc", ev.acquiredAtUtc());
+        integrityExt.put("analyzed_at", ev.analyzedAtUtc());
+        integrityExt.put("evidence_integrity_status", ev.evidenceIntegrityStatus().name());
+        integrityExt.put("audit_chain_status", ev.auditChainStatus().name());
+        integrityExt.put("application_version", ev.applicationVersion());
+        integrityExt.put("report_generated_at_utc", now);
 
         Map<String, Object> report = new LinkedHashMap<>();
         report.put("type", "report");
@@ -292,6 +402,7 @@ public class ReportExportService {
         report.put("report_types", List.of("threat-report"));
         report.put("published", now);
         report.put("object_refs", reportRefs);
+        report.put("x_eml_forensics_evidence_integrity", integrityExt);
         objects.add(report);
 
         Map<String, Object> bundle = new LinkedHashMap<>();
@@ -310,20 +421,39 @@ public class ReportExportService {
      * Generates a draft YARA detection rule from observed artifacts (clearly labeled as analyst-review suggestion).
      */
     public String generateYaraRule(AnalysisResult result) {
+        return generateYaraRule(result, CustodyHashChain.nowUtc());
+    }
+
+    public String generateYaraRule(AnalysisResult result, String reportGeneratedAtUtc) {
+        EvidenceIntegritySummary ev = resolveEvidenceSummary(result);
+        String effectiveTs = (reportGeneratedAtUtc == null || reportGeneratedAtUtc.isBlank())
+                ? CustodyHashChain.nowUtc()
+                : reportGeneratedAtUtc;
         String ruleSuffix = result.sha256().substring(0, 8);
         StringBuilder yara = new StringBuilder();
         yara.append("/*\n");
         yara.append(" * GENERATED SUGGESTION — REQUIRES ANALYST REVIEW BEFORE PRODUCTION DEPLOYMENT\n");
-        yara.append(" * Source Artifact: ").append(result.sourceName()).append("\n");
-        yara.append(" * Artifact SHA-256: ").append(result.sha256()).append("\n");
+        yara.append(" * Evidence ID: ").append(nonNull(ev.evidenceId())).append("\n");
+        yara.append(" * Case ID: ").append(nonNull(ev.caseId())).append("\n");
+        yara.append(" * Source Artifact: ").append(result.sourceName()).append(" (").append(ev.originalSizeBytes()).append(" bytes)\n");
+        yara.append(" * Original Artifact SHA-256: ").append(result.sha256()).append("\n");
+        yara.append(" * Evidence Integrity Status: ").append(ev.evidenceIntegrityStatus().name()).append("\n");
+        yara.append(" * Audit-Chain Verification Status: ").append(ev.auditChainStatus().name()).append("\n");
+        yara.append(" * Application Version: ").append(nonNull(ev.applicationVersion())).append("\n");
+        yara.append(" * Report Generated (UTC): ").append(effectiveTs).append("\n");
         yara.append(" * Automated Assessment: ").append(result.riskAssessment().automatedVerdict())
                 .append(" (Risk ").append(result.riskScore()).append("/100)\n");
         yara.append(" */\n\n");
         yara.append("rule EmailForensics_Suspicious_").append(ruleSuffix).append(" {\n");
         yara.append("    meta:\n");
         yara.append("        author = \"Email Forensics Workbench (Draft Suggestion)\"\n");
-        yara.append("        date = \"").append(result.analyzedAt()).append("\"\n");
+        yara.append("        date = \"").append(escapeYara(result.analyzedAt())).append("\"\n");
+        if (ev.evidenceId() != null) {
+            yara.append("        evidence_id = \"").append(escapeYara(ev.evidenceId())).append("\"\n");
+        }
         yara.append("        sha256 = \"").append(result.sha256()).append("\"\n");
+        yara.append("        evidence_integrity = \"").append(ev.evidenceIntegrityStatus().name()).append("\"\n");
+        yara.append("        audit_chain_integrity = \"").append(ev.auditChainStatus().name()).append("\"\n");
         yara.append("        risk_score = ").append(result.riskScore()).append("\n");
         yara.append("        review_required = true\n");
         yara.append("    strings:\n");
@@ -364,13 +494,27 @@ public class ReportExportService {
     }
 
     /**
-     * Generates draft Postfix header_checks & client CIDR blocking rules (strictly labeled as analyst suggestions).
+     * Generates draft Postfix header_checks &amp; client CIDR blocking rules (strictly labeled as analyst suggestions).
      */
     public String generatePostfixRules(AnalysisResult result) {
+        return generatePostfixRules(result, CustodyHashChain.nowUtc());
+    }
+
+    public String generatePostfixRules(AnalysisResult result, String reportGeneratedAtUtc) {
+        EvidenceIntegritySummary ev = resolveEvidenceSummary(result);
+        String effectiveTs = (reportGeneratedAtUtc == null || reportGeneratedAtUtc.isBlank())
+                ? CustodyHashChain.nowUtc()
+                : reportGeneratedAtUtc;
         StringBuilder pf = new StringBuilder();
         pf.append("# ============================================================================\n");
         pf.append("# POSTFIX BLOCKING RULE SUGGESTIONS — DO NOT AUTO-APPLY WITHOUT ANALYST REVIEW\n");
-        pf.append("# Case: ").append(nonNull(result.caseId())).append(" | Artifact: ").append(result.sourceName()).append("\n");
+        pf.append("# Evidence ID: ").append(nonNull(ev.evidenceId())).append(" | Case: ").append(nonNull(ev.caseId())).append("\n");
+        pf.append("# Original Artifact: ").append(result.sourceName()).append(" (").append(ev.originalSizeBytes()).append(" bytes)\n");
+        pf.append("# Original SHA-256: ").append(result.sha256()).append("\n");
+        pf.append("# Integrity: ").append(ev.evidenceIntegrityStatus().name())
+                .append(" | Audit Chain: ").append(ev.auditChainStatus().name())
+                .append(" | App Version: ").append(nonNull(ev.applicationVersion())).append("\n");
+        pf.append("# Report Generated (UTC): ").append(effectiveTs).append("\n");
         pf.append("# Risk Score: ").append(result.riskScore()).append("/100 (").append(result.riskAssessment().automatedVerdict()).append(")\n");
         pf.append("# ============================================================================\n\n");
 
@@ -403,9 +547,185 @@ public class ReportExportService {
         return pf.toString();
     }
 
+    /**
+     * Generates an exportable forensic report together with its detached {@link ReportIntegrityManifest}.
+     * Re-evaluates the report using the provided {@code latestSummary} so current verification statuses
+     * are reflected accurately, and calculates {@code reportSha256} strictly over the final exported bytes.
+     */
+    public GeneratedReportArtifact buildExportArtifact(
+            AnalysisResult baseResult,
+            EvidenceIntegritySummary latestSummary,
+            String format
+    ) {
+        if (baseResult == null) {
+            throw new IllegalArgumentException("AnalysisResult is required to build report export.");
+        }
+        String normFormat = normalizeFormat(format);
+        String generatedAtUtc = CustodyHashChain.nowUtc();
+        EvidenceIntegritySummary effectiveSummary = latestSummary != null ? latestSummary : resolveEvidenceSummary(baseResult);
+
+        AnalysisResult withSummary = withIntegritySummary(baseResult, effectiveSummary);
+        String baseStem = stripEmlExtension(FilenameSanitizer.sanitizeDownloadName(
+                withSummary.sourceName(), "artifact.eml")) + (withSummary.piiRedacted() ? "-redacted" : "");
+
+        String filename;
+        String mediaType;
+        String content;
+
+        switch (normFormat) {
+            case "MARKDOWN" -> {
+                filename = baseStem + "-report.md";
+                mediaType = "text/markdown";
+                content = generateMarkdown(withSummary, generatedAtUtc);
+            }
+            case "STIX_2_1" -> {
+                filename = baseStem + "-stix21.json";
+                mediaType = "application/json";
+                content = generateStix21Bundle(withSummary, generatedAtUtc);
+            }
+            case "YARA" -> {
+                filename = baseStem + ".yar";
+                mediaType = "text/plain";
+                content = generateYaraRule(withSummary, generatedAtUtc);
+            }
+            case "POSTFIX" -> {
+                filename = baseStem + "-postfix.cf";
+                mediaType = "text/plain";
+                content = generatePostfixRules(withSummary, generatedAtUtc);
+            }
+            case "ANALYSIS_JSON" -> {
+                filename = baseStem + "-analysis.json";
+                mediaType = "application/json";
+                String md = generateMarkdown(withSummary, generatedAtUtc);
+                String stix = generateStix21Bundle(withSummary, generatedAtUtc);
+                String yara = generateYaraRule(withSummary, generatedAtUtc);
+                String postfix = generatePostfixRules(withSummary, generatedAtUtc);
+                AnalysisResult refreshed = new AnalysisResult(
+                        withSummary.caseId(), withSummary.sourceName(), withSummary.sha256(),
+                        withSummary.analyzedAt(), withSummary.processingTimeMs(),
+                        withSummary.airGapped(), withSummary.piiRedacted(),
+                        withSummary.subject(), withSummary.to(), withSummary.date(),
+                        withSummary.messageId(), withSummary.xMailer(),
+                        withSummary.from(), withSummary.returnPath(), withSummary.replyTo(),
+                        withSummary.hasDomainMismatch(), withSummary.domainWarnings(),
+                        withSummary.riskAssessment(), withSummary.riskScore(), withSummary.riskLevel(),
+                        withSummary.categoryScores(), withSummary.socVerdict(),
+                        withSummary.mitreTechniques(), withSummary.findings(), withSummary.correlations(),
+                        withSummary.timeline(), withSummary.iocGraph(), withSummary.receivedHops(),
+                        withSummary.orderedIpAddresses(), withSummary.authenticationResults(),
+                        withSummary.dkimVerifications(), withSummary.arcValidation(),
+                        withSummary.liveDns(), withSummary.rdapChecks(), withSummary.extractedLinks(),
+                        withSummary.trackingPixels(), withSummary.qrCodeFindings(),
+                        withSummary.attachments(), withSummary.mimeTree(), withSummary.multipartMismatch(),
+                        withSummary.multipartSimilarity(), withSummary.htmlFindings(), withSummary.htmlBodyPreview(),
+                        withSummary.fakeReplyThread(), withSummary.vtEnabled(), withSummary.abuseIpDbEnabled(),
+                        withSummary.allHeaders(), withSummary.rawHeaderLines(),
+                        md, stix, yara, postfix, withSummary.externalLookups(),
+                        withSummary.evidenceId(), effectiveSummary
+                );
+                try {
+                    content = mapper.writeValueAsString(refreshed);
+                } catch (Exception e) {
+                    throw new IllegalStateException("Failed to serialize analysis JSON export.", e);
+                }
+            }
+            default -> throw new IllegalArgumentException("Unsupported export format: " + format);
+        }
+
+        byte[] utf8Bytes = content.getBytes(StandardCharsets.UTF_8);
+        String reportSha256 = EmailHeaderUtils.sha256Hex(utf8Bytes);
+
+        ReportIntegrityManifest manifest = new ReportIntegrityManifest(
+                UUID.randomUUID().toString().toLowerCase(Locale.ROOT),
+                normFormat,
+                filename,
+                reportSha256,
+                utf8Bytes.length,
+                generatedAtUtc,
+                effectiveSummary.applicationVersion() != null
+                        ? effectiveSummary.applicationVersion()
+                        : ApplicationVersion.current(),
+                effectiveSummary.evidenceId(),
+                effectiveSummary.caseId(),
+                effectiveSummary.originalSha256(),
+                effectiveSummary.evidenceIntegrityStatus(),
+                effectiveSummary.auditChainStatus(),
+                withSummary.piiRedacted()
+        );
+
+        return new GeneratedReportArtifact(normFormat, filename, mediaType, content, utf8Bytes, manifest);
+    }
+
+    public static String normalizeFormat(String rawFormat) {
+        if (rawFormat == null || rawFormat.isBlank()) {
+            throw new IllegalArgumentException("Report export format is required.");
+        }
+        String u = rawFormat.trim().toUpperCase(Locale.ROOT).replace('-', '_');
+        return switch (u) {
+            case "MD", "MARKDOWN" -> "MARKDOWN";
+            case "STIX", "STIX21", "STIX_2_1", "STIX_JSON" -> "STIX_2_1";
+            case "YAR", "YARA" -> "YARA";
+            case "CF", "POSTFIX" -> "POSTFIX";
+            case "JSON", "ANALYSIS_JSON", "RAW_JSON" -> "ANALYSIS_JSON";
+            default -> throw new IllegalArgumentException("Unsupported report export format: " + rawFormat);
+        };
+    }
+
+    private static EvidenceIntegritySummary resolveEvidenceSummary(AnalysisResult result) {
+        if (result.evidenceIntegrity() != null) {
+            return result.evidenceIntegrity();
+        }
+        return new EvidenceIntegritySummary(
+                result.evidenceId(),
+                result.caseId(),
+                result.sourceName(),
+                0L,
+                result.sha256(),
+                null,
+                null,
+                null,
+                null,
+                result.analyzedAt(),
+                EvidenceIntegrityStatus.NOT_VERIFIED,
+                null,
+                AuditChainStatus.NOT_VERIFIED,
+                null,
+                ApplicationVersion.current()
+        );
+    }
+
+    private static AnalysisResult withIntegritySummary(AnalysisResult r, EvidenceIntegritySummary summary) {
+        return new AnalysisResult(
+                summary.caseId() != null ? summary.caseId() : r.caseId(),
+                r.sourceName(), r.sha256(), r.analyzedAt(), r.processingTimeMs(), r.airGapped(), r.piiRedacted(),
+                r.subject(), r.to(), r.date(), r.messageId(), r.xMailer(),
+                r.from(), r.returnPath(), r.replyTo(), r.hasDomainMismatch(), r.domainWarnings(),
+                r.riskAssessment(), r.riskScore(), r.riskLevel(),
+                r.categoryScores(), r.socVerdict(),
+                r.mitreTechniques(), r.findings(), r.correlations(),
+                r.timeline(), r.iocGraph(), r.receivedHops(), r.orderedIpAddresses(),
+                r.authenticationResults(), r.dkimVerifications(), r.arcValidation(),
+                r.liveDns(), r.rdapChecks(), r.extractedLinks(), r.trackingPixels(), r.qrCodeFindings(),
+                r.attachments(), r.mimeTree(), r.multipartMismatch(),
+                r.multipartSimilarity(), r.htmlFindings(), r.htmlBodyPreview(),
+                r.fakeReplyThread(), r.vtEnabled(), r.abuseIpDbEnabled(),
+                r.allHeaders(), r.rawHeaderLines(),
+                r.markdownReport(), r.stixBundleJson(), r.yaraRule(), r.postfixRules(),
+                r.externalLookups(),
+                summary.evidenceId() != null ? summary.evidenceId() : r.evidenceId(),
+                summary
+        );
+    }
+
+    private static String stripEmlExtension(String name) {
+        return name.toLowerCase(Locale.ROOT).endsWith(".eml")
+                ? name.substring(0, name.length() - 4)
+                : name;
+    }
+
     private void addFileStix(
             List<Map<String, Object>> objects, List<String> refs, String identityId, String now,
-            String filename, String sha256, boolean suspicious, List<MitreTechnique> mitre
+            String filename, String sha256, long sizeBytes, boolean suspicious, List<MitreTechnique> mitre
     ) {
         String scoId = "file--" + UUID.randomUUID();
         Map<String, Object> fileSco = new LinkedHashMap<>();
@@ -413,6 +733,9 @@ public class ReportExportService {
         fileSco.put("spec_version", "2.1");
         fileSco.put("id", scoId);
         fileSco.put("name", filename);
+        if (sizeBytes > 0) {
+            fileSco.put("size", sizeBytes);
+        }
         fileSco.put("hashes", Map.of("SHA-256", sha256));
         objects.add(fileSco);
         refs.add(scoId);

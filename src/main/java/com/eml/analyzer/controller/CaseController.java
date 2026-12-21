@@ -2,6 +2,8 @@ package com.eml.analyzer.controller;
 
 import com.eml.analyzer.model.AnalysisResult;
 import com.eml.analyzer.model.CaseRecord;
+import com.eml.analyzer.model.ChainOfCustodyEvent;
+import com.eml.analyzer.model.EvidenceRecord;
 import com.eml.analyzer.service.CaseManagementService;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -40,6 +42,8 @@ public class CaseController {
     public record NoteRequest(String author, String content) {}
 
     public record FindingReviewRequest(String classification) {}
+
+    public record AssociateEvidenceRequest(String evidenceId, String note) {}
 
     @GetMapping
     public List<CaseRecord> listCases() {
@@ -83,6 +87,30 @@ public class CaseController {
         boolean known = current.findings() != null && current.findings().stream().anyMatch(f -> f.id().equals(findingId));
         if (!known) throw new IllegalArgumentException("Finding " + findingId + " does not belong to case " + caseId);
         return caseService.reviewFinding(caseId, findingId, req.classification());
+    }
+
+    @GetMapping("/{caseId}/evidence")
+    public List<EvidenceRecord> getCaseEvidence(@PathVariable String caseId) {
+        requireCase(caseId);
+        return caseService.getCaseEvidence(caseId);
+    }
+
+    @PostMapping(value = "/{caseId}/evidence", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public EvidenceRecord associateEvidenceWithCase(
+            @PathVariable String caseId,
+            @RequestBody AssociateEvidenceRequest req
+    ) {
+        if (req == null || req.evidenceId() == null || req.evidenceId().isBlank()) {
+            throw new IllegalArgumentException("evidenceId is required.");
+        }
+        requireCase(caseId);
+        return caseService.associateEvidenceWithCase(caseId, req.evidenceId(), req.note());
+    }
+
+    @GetMapping("/{caseId}/custody")
+    public List<ChainOfCustodyEvent> getCaseCustodyHistory(@PathVariable String caseId) {
+        requireCase(caseId);
+        return caseService.getCaseCustodyEvents(caseId);
     }
 
     @GetMapping("/{caseId}/export")

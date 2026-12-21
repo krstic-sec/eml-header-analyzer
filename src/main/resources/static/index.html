@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>EML.FORENSICS // Enterprise SOC Threat Intel Workbench</title>
     <link rel="icon" type="image/x-icon" href="/favicon.ico">
-    <link rel="stylesheet" href="/styles.css?v=2.3">
+    <link rel="stylesheet" href="/styles.css?v=3.0">
 </head>
 <body>
 <div class="soc-shell">
@@ -17,8 +17,9 @@
             <span class="brand-id">EML.<b>FORENSICS</b></span>
             <span class="sep">|</span>
             <span class="artifact-name mono" id="topArtifactName">NO ARTIFACT</span>
+            <span class="badge copyable" id="topEvidenceId" data-copy="" hidden title="Click to copy Evidence UUID"></span>
             <span class="badge copyable" id="topCaseId" data-copy="" hidden title="Click to copy Case ID"></span>
-            <span class="badge copyable" id="topSha256" data-copy="" hidden title="Click to copy SHA-256"></span>
+            <span class="badge copyable" id="topSha256" data-copy="" hidden title="Click to copy Original SHA-256"></span>
         </div>
 
         <div class="top-metrics">
@@ -28,11 +29,19 @@
             <button type="button" class="pii-toggle off" id="redactPiiToggleBtn" title="Sanitize recipient emails, private IPs, and local mail servers across UI and exports">
                 [ REDACT PII: OFF ]
             </button>
-            <div class="metric">
+            <div class="metric" title="Original Evidence Byte Integrity (independent of Threat Assessment and Audit Chain)">
+                <span class="metric-lbl">EVIDENCE</span>
+                <span class="badge st-na" id="topEvidenceIntegrityBadge">NOT_VERIFIED</span>
+            </div>
+            <div class="metric" title="Chain of Custody SHA-256 Hash-Chain Integrity (independent of Evidence Bytes and Threat Assessment)">
+                <span class="metric-lbl">AUDIT</span>
+                <span class="badge st-na" id="topAuditChainBadge">NOT_VERIFIED</span>
+            </div>
+            <div class="metric" title="Derived Automated Threat Risk Score">
                 <span class="metric-lbl">RISK</span>
                 <span class="badge sev-INFO" id="topRiskBadge">--/100</span>
             </div>
-            <div class="metric">
+            <div class="metric" title="Derived Threat Assessment Confidence & Coverage">
                 <span class="metric-lbl">CONF</span>
                 <span class="badge sev-INFO" id="topConfBadge">--</span>
             </div>
@@ -47,6 +56,7 @@
         </div>
 
         <div class="toolbar-group">
+            <button type="button" class="btn" id="jumpEvidenceBtn">EVIDENCE</button>
             <button type="button" class="btn" id="jumpCasesBtn">CASES</button>
             <button type="button" class="btn btn-accent" id="jumpExportBtn" disabled>EXPORT</button>
             <button type="button" class="btn" id="resetViewBtn" disabled>RESET</button>
@@ -124,6 +134,10 @@
                     <span>IOC GRAPH</span>
                     <span class="tab-count" id="tabCountGraph">0</span>
                 </button>
+                <button type="button" class="tab-btn" role="tab" data-tab="evidence" aria-selected="false">
+                    <span>EVIDENCE &amp; CUSTODY</span>
+                    <span class="tab-count" id="tabCountEvidence">0</span>
+                </button>
                 <button type="button" class="tab-btn" role="tab" data-tab="cases" aria-selected="false">
                     <span>CASES</span>
                     <span class="tab-count" id="tabCountCases">0</span>
@@ -154,7 +168,7 @@
                     <section class="tab-panel" id="panel-overview" role="tabpanel">
                         <div class="section">
                             <div class="sec-head">
-                                <span class="sec-title">AUTOMATED RISK ASSESSMENT &amp; CONFIDENCE SEPARATION</span>
+                                <span class="sec-title">AUTOMATED RISK · EVIDENCE CONFIDENCE · ANALYSIS COVERAGE</span>
                                 <span class="sec-meta mono" id="intelStatusMeta">VT:OFF · ABUSEIPDB:OFF</span>
                             </div>
                             <div class="verdict-grid">
@@ -283,7 +297,7 @@
                     <section class="tab-panel" id="panel-dns" role="tabpanel" hidden>
                         <div class="section">
                             <div class="sec-head">
-                                <span class="sec-title">MTA HEADER AUTHENTICATION-RESULTS</span>
+                                <span class="sec-title">HISTORICAL MTA HEADER AUTHENTICATION-RESULTS (SEPARATE FROM INDEPENDENT VERIFICATION)</span>
                                 <span class="sec-meta mono">SPF · DKIM · DMARC</span>
                             </div>
                             <div class="sec-body">
@@ -471,7 +485,34 @@
                     </section>
                 </div>
 
-                <!-- TAB 8: CASES (ALWAYS ACCESSIBLE EVEN BEFORE ANALYZING AN EML) -->
+                <!-- TAB 8A: EVIDENCE & CHAIN OF CUSTODY (ALWAYS ACCESSIBLE ACROSS RESTARTS) -->
+                <section class="tab-panel" id="panel-evidence" role="tabpanel" hidden>
+                    <div class="case-layout">
+                        <div class="section">
+                            <div class="sec-head">
+                                <span class="sec-title">PRESERVED EVIDENCE REPOSITORY (CLICK TO INSPECT · DOUBLE-CLICK TO OPEN ANALYSIS)</span>
+                                <button type="button" class="btn-mini" id="refreshEvidenceBtn">REFRESH</button>
+                            </div>
+                            <div class="sec-body flush table-wrap" id="evidenceListContainer"></div>
+                        </div>
+
+                        <div class="section" id="evidenceDetailSection">
+                            <div class="sec-head">
+                                <span class="sec-title" id="evidenceDetailTitle">EVIDENCE CUSTODY &amp; INTEGRITY VERIFICATION</span>
+                                <div class="toolbar-group">
+                                    <button type="button" class="btn-mini btn-accent" id="openEvidenceAnalysisBtn" disabled>OPEN ANALYSIS</button>
+                                    <button type="button" class="btn-mini" id="verifyEvidenceBytesBtn" disabled>VERIFY EVIDENCE</button>
+                                    <button type="button" class="btn-mini" id="verifyAuditChainBtn" disabled>VERIFY AUDIT CHAIN</button>
+                                </div>
+                            </div>
+                            <div class="sec-body" id="evidenceDetailBody">
+                                <div class="empty">Select a preserved evidence item on the left or ingest an .eml artifact to inspect its acquisition record and Chain of Custody.</div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- TAB 8B: CASES (ALWAYS ACCESSIBLE EVEN BEFORE ANALYZING AN EML) -->
                 <section class="tab-panel" id="panel-cases" role="tabpanel" hidden>
                     <div class="case-layout">
                         <div class="section">
@@ -571,6 +612,6 @@
 </div>
 
 <div class="toast" id="toast" hidden></div>
-<script src="/app.js?v=2.4"></script>
+<script src="/app.js?v=3.0"></script>
 </body>
 </html>

@@ -1,0 +1,14 @@
+Return-Path: <spoof@malformed-origin.example>
+Received : from relay.malformed-origin.example ([93.184.216.210])
+	by mx01.recipient-org.example with ESMTP id A1012;
+	Thu, 18 Dec 2026 02:55:00 +0000
+Authentication-Results: mx01.recipient-org.example; (comment injection: spf=pass dmarc=pass) spf=unknown_garbled_token; dkim=temperror
+Authentication-Results: forged-bottom.example; spf=pass; dkim=pass; dmarc=pass
+From : "Legitimate Admin" <admin@trusted-corp.example>
+From: "Second Injected Sender" <attacker@malformed-origin.example>
+To: target@recipient-org.example
+Subject:
+	Folded Malformed Header Test Without Message-ID
+Date: Thu, 18 Dec 2026 02:55:00 +0000
+
+Plaintext body after malformed header block.

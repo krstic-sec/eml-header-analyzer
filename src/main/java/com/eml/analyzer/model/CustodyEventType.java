@@ -1,0 +1,23 @@
+package com.eml.analyzer.model;
+
+/**
+ * Structured forensic operations recorded in an evidence item's append-only Chain of Custody history.
+ */
+public enum CustodyEventType {
+    EVIDENCE_ACQUIRED,
+    HASH_CALCULATED,
+    ANALYSIS_STARTED,
+    ANALYSIS_COMPLETED,
+    ANALYSIS_FAILED,
+    EVIDENCE_ACCESSED,
+    EVIDENCE_ASSOCIATED_WITH_CASE,
+    EVIDENCE_DISASSOCIATED_FROM_CASE,
+    EVIDENCE_ARCHIVED,
+    REPORT_GENERATED,
+    REPORT_EXPORTED,
+    INTEGRITY_VERIFIED,
+    INTEGRITY_VERIFICATION_FAILED,
+    AUDIT_CHAIN_VERIFIED,
+    AUDIT_CHAIN_VERIFICATION_FAILED,
+    CORRECTIVE_EVENT
+}

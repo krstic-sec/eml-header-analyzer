@@ -15,6 +15,15 @@
         cases: [],
         selectedCaseId: null,
         selectedCase: null,
+        selectedCaseEvidence: [],
+        selectedCaseCustody: [],
+        evidenceList: [],
+        selectedEvidenceId: null,
+        selectedEvidence: null,
+        selectedEvidenceCustody: [],
+        selectedEvidenceManifests: [],
+        lastEvidenceVerifyResult: null,
+        lastAuditVerifyResult: null,
         activeExportContent: "",
         activeExportIndex: -1,
         csrfToken: null
@@ -27,14 +36,18 @@
         leftPane: $("leftPane"),
         toggleLeftPaneBtn: $("toggleLeftPaneBtn"),
         topArtifactName: $("topArtifactName"),
+        topEvidenceId: $("topEvidenceId"),
         topCaseId: $("topCaseId"),
         topSha256: $("topSha256"),
         airGapToggleBtn: $("airGapToggleBtn"),
         redactPiiToggleBtn: $("redactPiiToggleBtn"),
+        topEvidenceIntegrityBadge: $("topEvidenceIntegrityBadge"),
+        topAuditChainBadge: $("topAuditChainBadge"),
         topRiskBadge: $("topRiskBadge"),
         topConfBadge: $("topConfBadge"),
         topHopCount: $("topHopCount"),
         topProcTime: $("topProcTime"),
+        jumpEvidenceBtn: $("jumpEvidenceBtn"),
         jumpCasesBtn: $("jumpCasesBtn"),
         jumpExportBtn: $("jumpExportBtn"),
         resetViewBtn: $("resetViewBtn"),
@@ -65,6 +78,7 @@
         tabCountLinks: $("tabCountLinks"),
         tabCountTimeline: $("tabCountTimeline"),
         tabCountGraph: $("tabCountGraph"),
+        tabCountEvidence: $("tabCountEvidence"),
         tabCountCases: $("tabCountCases"),
         tabCountCampaign: $("tabCountCampaign"),
 
@@ -129,6 +143,14 @@
         iocGraphSvg: $("iocGraphSvg"),
         iocGraphTip: $("iocGraphTip"),
         resetGraphZoomBtn: $("resetGraphZoomBtn"),
+
+        refreshEvidenceBtn: $("refreshEvidenceBtn"),
+        evidenceListContainer: $("evidenceListContainer"),
+        evidenceDetailTitle: $("evidenceDetailTitle"),
+        openEvidenceAnalysisBtn: $("openEvidenceAnalysisBtn"),
+        verifyEvidenceBytesBtn: $("verifyEvidenceBytesBtn"),
+        verifyAuditChainBtn: $("verifyAuditChainBtn"),
+        evidenceDetailBody: $("evidenceDetailBody"),
 
         refreshCasesBtn: $("refreshCasesBtn"),
         casesListContainer: $("casesListContainer"),
@@ -232,20 +254,27 @@
         const s = String(sev || "INFO").toUpperCase();
         if (s === "CRITICAL" || s === "MALICIOUS" || s === "LIKELY_MALICIOUS") return "sev-CRITICAL";
         if (s === "HIGH" || s === "HIGHLY_SUSPICIOUS") return "sev-HIGH";
-        if (s === "MEDIUM" || s === "SUSPICIOUS") return "sev-MEDIUM";
+        if (s === "MEDIUM" || s === "SUSPICIOUS" || s === "UNVERIFIED_LOW_RISK") return "sev-MEDIUM";
         if (s === "LOW" || s === "BENIGN" || s === "BENIGN_LOW_RISK") return "sev-LOW";
         return "sev-INFO";
     }
 
     function statusClass(st) {
         const s = String(st || "").toUpperCase();
-        if (["PASS", "CLEAN", "VALID", "VERIFIED", "CRYPTO_VERIFIED", "KEY_PRESENT", "POLICY_REJECT", "POLICY_QUARANTINE"].includes(s)) return "st-ok";
+        if (["PASS", "CLEAN", "VALID", "VERIFIED", "CRYPTO_VERIFIED", "KEY_PRESENT", "POLICY_REJECT", "POLICY_QUARANTINE",
+             "INTEGRITY_VERIFIED", "AUDIT_CHAIN_VALID", "ANALYZED", "EVIDENCE_ACQUIRED", "HASH_CALCULATED",
+             "ANALYSIS_COMPLETED", "REPORT_GENERATED", "REPORT_EXPORTED"].includes(s)) return "st-ok";
         if (["FAIL", "MALICIOUS", "INVALID", "SIGNATURE_FAILED", "SIGNATURE_INVALID", "BODY_HASH_MISMATCH",
              "MALFORMED_SIGNATURE", "KEY_REVOKED", "INVALID_PUBLIC_KEY", "INVALID_POLICY", "INVALID_CHAIN",
-             "INCOMPLETE_CHAIN", "CRYPTO_FAIL", "STRUCTURAL_FAILURE", "SOFTFAIL", "PERMERROR"].includes(s)) return "st-bad";
-        if (["WARN", "SUSPICIOUS", "NEUTRAL", "TEMPERROR", "LOOKUP_FAILED", "RATE_LIMITED", "KEY_NOT_FOUND",
+             "INCOMPLETE_CHAIN", "CRYPTO_FAIL", "STRUCTURAL_FAILURE", "PERMERROR",
+             "INTEGRITY_MISMATCH", "EVIDENCE_MISSING", "VERIFICATION_ERROR", "AUDIT_CHAIN_INVALID",
+             "ANALYSIS_FAILED", "INTEGRITY_VERIFICATION_FAILED", "AUDIT_CHAIN_VERIFICATION_FAILED"].includes(s)) return "st-bad";
+        if (["WARN", "SUSPICIOUS", "SOFTFAIL", "NEUTRAL", "TEMPERROR", "TIMEOUT", "LOOKUP_FAILED", "RATE_LIMITED", "KEY_NOT_FOUND",
              "VERIFICATION_INCOMPLETE", "UNSUPPORTED_ALGORITHM", "REPORTED_PASS_UNVERIFIED", "PARSED_ONLY_UNVERIFIED",
-             "POLICY_NONE", "NOT_PUBLISHED", "NO_POLICY", "INDETERMINATE", "INCOMPLETE", "POLICY_ONLY"].includes(s)) return "st-warn";
+             "POLICY_NONE", "NOT_PUBLISHED", "NO_POLICY", "INDETERMINATE", "INCOMPLETE", "POLICY_ONLY",
+             "UNAVAILABLE", "NOT_EVALUATED", "AUDIT_CHAIN_UNAVAILABLE", "ARCHIVED", "ANALYZING",
+             "EVIDENCE_ARCHIVED", "EVIDENCE_DISASSOCIATED_FROM_CASE", "CORRECTIVE_EVENT",
+             "EVIDENCE_ASSOCIATED_WITH_CASE", "EVIDENCE_ACCESSED", "ANALYSIS_STARTED"].includes(s)) return "st-warn";
         return "st-na";
     }
 
@@ -586,17 +615,19 @@
             btn.setAttribute("aria-selected", active ? "true" : "false");
         });
 
-        const isCases = tabName === "cases";
+        const isPersistentTab = tabName === "cases" || tabName === "evidence";
         const hasAnalysis = Boolean(state.currentAnalysis);
-        dom.emptyState.hidden = isCases || hasAnalysis;
-        dom.resultsSection.hidden = isCases || !hasAnalysis;
+        dom.emptyState.hidden = isPersistentTab || hasAnalysis;
+        dom.resultsSection.hidden = isPersistentTab || !hasAnalysis;
 
         document.querySelectorAll(".tab-panel").forEach((panel) => {
             panel.hidden = panel.id !== ("panel-" + tabName);
         });
 
-        if (isCases) {
+        if (tabName === "cases") {
             loadCases();
+        } else if (tabName === "evidence") {
+            loadEvidenceList();
         }
     }
 
@@ -676,6 +707,7 @@
                 renderAnalysis(data);
             }
             await loadCases(data.caseId);
+            await loadEvidenceList(data.evidenceId);
         } catch (err) {
             showError(err.message);
         } finally {
@@ -704,6 +736,7 @@
                 state.redactedAnalysis = state.redactPii ? data.results[0] : null;
                 renderAnalysis(data.results[0]);
                 await loadCases(data.results[0].caseId);
+                await loadEvidenceList(data.results[0].evidenceId);
             }
             activateTab("campaign");
         } catch (err) {
@@ -746,11 +779,27 @@
                 renderAnalysis(data);
             }
             await loadCases(data.caseId);
+            await loadEvidenceList(data.evidenceId);
         } catch (err) {
             showError(err.message);
         } finally {
             setBusy(false);
         }
+    }
+
+    function updateTopIntegrityBadges(evSummaryOrRecord) {
+        const evStatus = evSummaryOrRecord?.evidenceIntegrityStatus
+            || evSummaryOrRecord?.lastIntegrityStatus
+            || "NOT_VERIFIED";
+        const auditStatus = evSummaryOrRecord?.auditChainStatus
+            || evSummaryOrRecord?.lastAuditChainStatus
+            || "NOT_VERIFIED";
+
+        dom.topEvidenceIntegrityBadge.textContent = evStatus;
+        dom.topEvidenceIntegrityBadge.className = "badge " + statusClass(evStatus);
+
+        dom.topAuditChainBadge.textContent = auditStatus;
+        dom.topAuditChainBadge.className = "badge " + statusClass(auditStatus);
     }
 
     // ---------- Render Master Analysis ----------
@@ -759,6 +808,16 @@
         const ra = r.riskAssessment || {};
 
         dom.topArtifactName.textContent = r.sourceName || "artifact.eml";
+        if (r.evidenceId) {
+            dom.topEvidenceId.textContent = "EVID:" + r.evidenceId.slice(0, 8) + "...";
+            dom.topEvidenceId.dataset.copy = r.evidenceId;
+            dom.topEvidenceId.hidden = false;
+        } else {
+            dom.topEvidenceId.textContent = "";
+            dom.topEvidenceId.dataset.copy = "";
+            dom.topEvidenceId.hidden = true;
+        }
+
         dom.topCaseId.textContent = r.caseId || "";
         dom.topCaseId.dataset.copy = r.caseId || "";
         dom.topCaseId.hidden = !r.caseId;
@@ -768,9 +827,12 @@
         dom.topSha256.dataset.copy = r.sha256 || "";
         dom.topSha256.hidden = !r.sha256;
 
+        updateTopIntegrityBadges(r.evidenceIntegrity);
+
         dom.topRiskBadge.textContent = r.riskScore + "/100 " + (r.riskLevel || "");
         dom.topRiskBadge.className = "badge " + sevClass(r.riskLevel);
-        dom.topConfBadge.textContent = (ra.confidence || "--") + " " + (ra.confidenceScore ?? "") + "%";
+        const covPct = ra.coverageScore !== undefined && ra.coverageScore !== null ? (" · COV " + ra.coverageScore + "%") : "";
+        dom.topConfBadge.textContent = (ra.confidence || "--") + " " + (ra.confidenceScore ?? "") + "%" + covPct;
         dom.topConfBadge.className = "badge sev-INFO";
         dom.topHopCount.textContent = String((r.receivedHops || []).length);
         dom.topProcTime.textContent = (r.processingTimeMs || 0) + " ms";
@@ -801,7 +863,7 @@
         renderIocGraph(r);
         renderExportTab(r);
 
-        if (state.activeTab === "cases") {
+        if (state.activeTab === "cases" || state.activeTab === "evidence") {
             dom.emptyState.hidden = true;
             dom.resultsSection.hidden = true;
         } else {
@@ -823,22 +885,34 @@
         dom.riskScaleText.textContent = (r.riskScore ?? 0) + " / 100 · " + (r.riskLevel || "LOW");
         dom.riskBarFill.style.width = Math.min(100, Math.max(0, r.riskScore ?? 0)) + "%";
         dom.riskBarFill.style.background = riskColor(r.riskScore ?? 0);
-        dom.confidenceLine.textContent = "CONFIDENCE: " + (ra.confidence || "--") + " (" + (ra.confidenceScore ?? 0) + "%)";
+        dom.confidenceLine.textContent = "CONF: " + (ra.confidence || "--") + " (" + (ra.confidenceScore ?? 0) + "%)"
+            + (ra.coverage ? (" · COV: " + ra.coverage + " (" + (ra.coverageScore ?? 0) + "%)") : "");
 
         clearNode(dom.verdictBadgesRow);
         dom.verdictBadgesRow.appendChild(el("span", "badge " + sevClass(ra.automatedVerdict), "AUTO VERDICT: " + (ra.automatedVerdict || "N/A")));
         const auth = r.authenticationResults || {};
-        ["spf", "dkim", "dmarc"].forEach((k) => {
-            const p = auth[k];
-            if (p) dom.verdictBadgesRow.appendChild(el("span", "badge " + statusClass(p.status), k.toUpperCase() + ":" + (p.status || "?").toUpperCase()));
-        });
+        const indAuth = auth.layerSummary?.independentVerification || null;
+        if (indAuth) {
+            ["spf", "dkim", "dmarc"].forEach((k) => {
+                const st = indAuth[k] || "NOT_EVALUATED";
+                dom.verdictBadgesRow.appendChild(el("span", "badge " + statusClass(st), "VERIFIED-" + k.toUpperCase() + ":" + st));
+            });
+        } else {
+            ["spf", "dkim", "dmarc"].forEach((k) => {
+                const p = auth[k];
+                const st = p?.standardizedState || p?.status || "NOT_EVALUATED";
+                if (p) dom.verdictBadgesRow.appendChild(el("span", "badge " + statusClass(st), "MTA-" + k.toUpperCase() + ":" + String(st).toUpperCase()));
+            });
+        }
         if (r.hasDomainMismatch) dom.verdictBadgesRow.appendChild(el("span", "badge sev-HIGH", "DOMAIN MISMATCH"));
         if (r.fakeReplyThread) dom.verdictBadgesRow.appendChild(el("span", "badge sev-HIGH", "FAKE REPLY THREAD"));
         if (r.multipartMismatch) dom.verdictBadgesRow.appendChild(el("span", "badge sev-HIGH", "MULTIPART MISMATCH"));
         if (r.piiRedacted) dom.verdictBadgesRow.appendChild(el("span", "badge st-ok", "PII REDACTED"));
 
         dom.socVerdictText.textContent = ra.executiveSummary || r.socVerdict || "";
-        dom.confidenceRationaleText.textContent = ra.confidenceRationale ? ("Evidence confidence basis: " + ra.confidenceRationale) : "";
+        const confNote = ra.confidenceRationale ? ("Confidence basis: " + ra.confidenceRationale) : "";
+        const covNote = ra.coverageRationale ? (" | Coverage: " + ra.coverageRationale) : "";
+        dom.confidenceRationaleText.textContent = confNote + covNote;
 
         clearNode(dom.mitreContainer);
         (r.mitreTechniques || []).forEach((mt) => {
@@ -946,7 +1020,7 @@
                 tr.appendChild(el("td", "mono", b.category));
                 tr.appendChild(el("td", "", b.title));
                 tr.appendChild(el("td", "mono", String(b.rawWeight)));
-                tr.appendChild(el("td", "mono", "+" + b.appliedWeight));
+                tr.appendChild(el("td", "mono", b.appliedWeight > 0 ? ("+" + b.appliedWeight) : "0"));
                 tr.appendChild(el("td", "dim", b.adjustmentNote));
                 dom.scoreBreakdownBody.appendChild(tr);
             });
@@ -956,6 +1030,7 @@
         dom.envelopeTimestamp.textContent = r.analyzedAt || "";
         clearNode(dom.envelopeTableBody);
         const rows = [
+            ["EVIDENCE ID", r.evidenceId || "—", true],
             ["CASE ID", r.caseId, true],
             ["SUBJECT", r.subject || "—", false],
             ["FROM", formatAddress(r.from), true],
@@ -1160,14 +1235,15 @@
         const auth = r.authenticationResults || {};
         clearNode(dom.authHeaderGrid);
         ["spf", "dkim", "dmarc"].forEach((k) => {
-            const p = auth[k] || { protocol: k.toUpperCase(), status: "none", details: "Not found" };
+            const p = auth[k] || { protocol: k.toUpperCase(), status: "NOT_EVALUATED", details: "Not reported in message headers" };
+            const dispState = (p.standardizedState || p.status || "NOT_EVALUATED").toUpperCase();
             const card = el("div", "auth-card");
             const head = el("div", "auth-card-head");
-            head.appendChild(el("span", "auth-proto", p.protocol || k.toUpperCase()));
-            head.appendChild(el("span", "badge " + statusClass(p.status), (p.status || "NONE").toUpperCase()));
+            head.appendChild(el("span", "auth-proto", "MTA " + (p.protocol || k.toUpperCase())));
+            head.appendChild(el("span", "badge " + statusClass(dispState), dispState));
             card.appendChild(head);
             card.appendChild(el("div", "muted", p.details || "No detail"));
-            if (p.sourceHeader) card.appendChild(el("div", "record", p.sourceHeader));
+            card.appendChild(el("div", "record", (p.sourceHeader ? ("Historical header: " + p.sourceHeader) : "Not reported in message headers (never treated as independent proof)")));
             dom.authHeaderGrid.appendChild(card);
         });
 
@@ -1328,6 +1404,38 @@
             box.appendChild(el("div", "record", dk.record || dk.error || "Key not published"));
             dom.liveDnsContainer.appendChild(box);
         });
+
+        // External Lookup Provenance Audit Table
+        const prov = r.externalLookups || [];
+        if (prov.length) {
+            const pBox = el("div", "auth-card");
+            pBox.style.marginTop = "10px";
+            const ph = el("div", "auth-card-head");
+            ph.appendChild(el("span", "sec-title", "EXTERNAL LOOKUP PROVENANCE (CURRENT DNS & THREAT INTELLIGENCE)"));
+            ph.appendChild(el("span", "sec-meta mono", prov.length + " LOOKUPS"));
+            pBox.appendChild(ph);
+            const tbl = el("table", "soc");
+            tbl.innerHTML = "<thead><tr><th>TYPE</th><th>TARGET</th><th>SOURCE</th><th>STATE</th><th>CACHE / TTL</th><th>RESULT / FAILURE</th></tr></thead>";
+            const tb = el("tbody");
+            prov.forEach((lp) => {
+                const tr = el("tr");
+                tr.appendChild(el("td", "mono", lp.lookupType || "—"));
+                tr.appendChild(el("td", "mono wrap", lp.queriedValue || "—"));
+                tr.appendChild(el("td", "mono", lp.dataSource || "—"));
+                const stTd = el("td");
+                stTd.appendChild(el("span", "badge " + statusClass(lp.resultState), lp.resultState || "UNKNOWN"));
+                tr.appendChild(stTd);
+                const ttlInfo = (lp.cached ? "CACHED" : "LIVE")
+                    + (lp.ttlSeconds !== null && lp.ttlSeconds !== undefined ? (" · " + lp.ttlSeconds + "s") : "");
+                tr.appendChild(el("td", "mono dim", ttlInfo));
+                const detail = lp.failureDetail ? ((lp.returnedResult || "") + " (" + lp.failureDetail + ")") : (lp.returnedResult || "—");
+                tr.appendChild(el("td", "mono wrap", detail));
+                tb.appendChild(tr);
+            });
+            tbl.appendChild(tb);
+            pBox.appendChild(tbl);
+            dom.liveDnsContainer.appendChild(pBox);
+        }
     }
 
     // ---------- TAB 4: MIME & HTML ----------
@@ -1435,10 +1543,13 @@
                 tr.appendChild(uTd);
 
                 const tgtTd = el("td", "mono");
-                tgtTd.appendChild(el("div", "", "Target: " + (lk.targetHost || "—")));
-                if (lk.displayHost) tgtTd.appendChild(el("div", "dim", "Shown: " + lk.displayHost));
+                tgtTd.appendChild(el("div", "", "Actual Target: " + (lk.targetHost || "—")));
+                if (lk.visibleUrl) tgtTd.appendChild(el("div", "dim", "Visible URL: " + lk.visibleUrl));
+                else if (lk.displayHost) tgtTd.appendChild(el("div", "dim", "Shown Host: " + lk.displayHost));
                 if (lk.deceptiveMismatch) tgtTd.appendChild(el("span", "badge sev-CRITICAL", "DECEPTIVE MISMATCH"));
+                if (lk.embeddedCredentials) tgtTd.appendChild(el("span", "badge sev-HIGH", "CREDENTIAL '@' SPOOF"));
                 if (lk.punycodeHost) tgtTd.appendChild(el("span", "badge sev-HIGH", "IDN: " + (lk.decodedHost || "")));
+                if (lk.entityDecoded) tgtTd.appendChild(el("span", "badge st-warn", "ENTITY DECODED"));
                 tr.appendChild(tgtTd);
 
                 const uhTd = el("td");
@@ -1513,7 +1624,11 @@
                 if (a.zipBombDetected) flTd.appendChild(el("span", "badge sev-CRITICAL", "ZIP BOMB"));
                 if (a.encryptedZip) flTd.appendChild(el("span", "badge sev-HIGH", "ENCRYPTED ZIP"));
                 if (a.doubleExtension) flTd.appendChild(el("span", "badge sev-CRITICAL", "DOUBLE EXT"));
-                if (a.suspicious && !a.rtloDetected && !a.doubleExtension) flTd.appendChild(el("span", "badge sev-HIGH", "SUSPICIOUS"));
+                if (a.contentTypeMismatch) flTd.appendChild(el("span", "badge sev-CRITICAL", "MAGIC MISMATCH: " + (a.detectedMimeType || "?")));
+                if (a.duplicateFilename) flTd.appendChild(el("span", "badge sev-MEDIUM", "DUPLICATE NAME"));
+                if (a.emptyPayload) flTd.appendChild(el("span", "badge st-warn", "0-BYTE EMPTY"));
+                if (a.malformedEncoding) flTd.appendChild(el("span", "badge st-warn", "MALFORMED ENCODING"));
+                if (a.suspicious && !a.rtloDetected && !a.doubleExtension && !a.contentTypeMismatch) flTd.appendChild(el("span", "badge sev-HIGH", "SUSPICIOUS"));
                 if (a.virusTotal) {
                     const st = a.virusTotal.lookupStatus || "DISABLED";
                     const txt = a.virusTotal.queried && a.virusTotal.found
@@ -1778,7 +1893,466 @@
         }
     }
 
-    // ---------- TAB 8: CASES ----------
+    // ---------- EVIDENCE & CHAIN OF CUSTODY ----------
+    const GENESIS_HASH_CONST = "0000000000000000000000000000000000000000000000000000000000000000";
+
+    function buildCustodyTimelineElement(events, emptyMessage) {
+        if (!Array.isArray(events) || !events.length) {
+            return el("div", "empty", emptyMessage || "No Chain of Custody events recorded.");
+        }
+        const wrap = el("div", "coc-list");
+        events.forEach((ev) => {
+            const item = el("div", "coc-event");
+            const head = el("div", "coc-event-head");
+            head.title = "Click to inspect event hashes and structured custody metadata";
+
+            head.appendChild(el("span", "coc-seq", "#" + ev.sequenceNumber));
+            head.appendChild(el("span", "badge " + statusClass(ev.eventType), ev.eventType));
+            head.appendChild(el("span", "coc-event-ts", (ev.timestampUtc || "").replace("T", " ")));
+            head.appendChild(el("span", "coc-event-desc", ev.description || ""));
+
+            const shortHash = ev.eventHash ? ("SHA256:" + ev.eventHash.slice(0, 10) + "...") : "—";
+            head.appendChild(el("span", "coc-event-hash-short", shortHash));
+
+            const body = el("div", "coc-event-body");
+            const dl = el("dl", "coc-dl");
+            const addRow = (k, nodeOrText) => {
+                dl.appendChild(el("dt", "", k));
+                const dd = el("dd");
+                if (typeof nodeOrText === "string") dd.textContent = nodeOrText;
+                else dd.appendChild(nodeOrText);
+                dl.appendChild(dd);
+            };
+
+            addRow("EVENT ID", ev.eventId ? copyableSpan(ev.eventId) : "—");
+            addRow("EVIDENCE ID", ev.evidenceId ? copyableSpan(ev.evidenceId) : "—");
+            addRow("TIMESTAMP (UTC)", ev.timestampUtc || "—");
+            addRow("CASE ID", ev.caseId || "—");
+            addRow("APP VERSION", ev.applicationVersion || "—");
+
+            const prevWrap = el("span");
+            if (ev.previousEventHash) {
+                prevWrap.appendChild(copyableSpan(ev.previousEventHash));
+                if (ev.previousEventHash === GENESIS_HASH_CONST) {
+                    prevWrap.appendChild(el("span", "dim", "  [GENESIS ANCHOR]"));
+                }
+            } else {
+                prevWrap.textContent = "—";
+            }
+            addRow("PREVIOUS EVENT HASH", prevWrap);
+            addRow("CURRENT EVENT HASH", ev.eventHash ? copyableSpan(ev.eventHash) : "—");
+
+            const metaEntries = ev.metadata ? Object.entries(ev.metadata) : [];
+            if (metaEntries.length) {
+                metaEntries.forEach(([mk, mv]) => {
+                    const displayVal = state.redactPii ? redactRawTextClient(String(mv ?? ""), state.unredactedAnalysis) : String(mv ?? "");
+                    addRow("META." + mk.toUpperCase(), displayVal);
+                });
+            }
+
+            body.appendChild(dl);
+            head.addEventListener("click", () => item.classList.toggle("open"));
+            item.appendChild(head);
+            item.appendChild(body);
+            wrap.appendChild(item);
+        });
+        return wrap;
+    }
+
+    async function loadEvidenceList(selectId) {
+        try {
+            const res = await apiFetch("/api/evidence");
+            if (!res.ok) return;
+            const list = await res.json();
+            state.evidenceList = Array.isArray(list) ? list : [];
+            dom.tabCountEvidence.textContent = String(state.evidenceList.length);
+            renderEvidenceList();
+
+            const targetId = selectId || state.selectedEvidenceId;
+            if (targetId && state.evidenceList.some((e) => e.evidenceId === targetId)) {
+                await openEvidenceDetail(targetId);
+            } else if (!state.selectedEvidenceId && state.evidenceList.length) {
+                await openEvidenceDetail(state.evidenceList[0].evidenceId);
+            }
+        } catch (err) {
+            showError("Failed to load preserved evidence repository: " + err.message);
+        }
+    }
+
+    function renderEvidenceList() {
+        clearNode(dom.evidenceListContainer);
+        if (!state.evidenceList.length) {
+            dom.evidenceListContainer.appendChild(el("div", "empty", "No preserved evidence items yet. Upload an .eml file or analyze raw RFC 5322 input to acquire evidence."));
+            return;
+        }
+        const tbl = el("table", "soc");
+        tbl.innerHTML = "<thead><tr><th>EVIDENCE ID</th><th>SOURCE</th><th>SIZE</th><th>CASE</th><th>EVIDENCE</th><th>AUDIT</th><th>ACQUIRED (UTC)</th></tr></thead>";
+        const tb = el("tbody");
+        state.evidenceList.forEach((ev) => {
+            const tr = el("tr", "clickable" + (ev.evidenceId === state.selectedEvidenceId ? " selected" : ""));
+            tr.title = "Click to inspect Chain of Custody · Double-click to reopen derived analysis";
+            tr.appendChild(el("td", "mono", ev.evidenceId.slice(0, 8) + "..."));
+            tr.appendChild(el("td", "mono wrap", ev.originalFilename || "—"));
+            tr.appendChild(el("td", "mono", formatBytes(ev.originalSizeBytes)));
+            tr.appendChild(el("td", "mono", ev.associatedCaseId || "UNASSIGNED"));
+            const intSt = ev.lastIntegrityStatus || "NOT_VERIFIED";
+            const audSt = ev.lastAuditChainStatus || "NOT_VERIFIED";
+            tr.appendChild(el("td")).appendChild(el("span", "badge " + statusClass(intSt), intSt));
+            tr.appendChild(el("td")).appendChild(el("span", "badge " + statusClass(audSt), audSt));
+            tr.appendChild(el("td", "mono dim", (ev.acquiredAtUtc || "").replace("T", " ").slice(0, 19)));
+            tr.addEventListener("click", () => openEvidenceDetail(ev.evidenceId));
+            tr.addEventListener("dblclick", () => reopenEvidenceAnalysis(ev.evidenceId));
+            tb.appendChild(tr);
+        });
+        tbl.appendChild(tb);
+        dom.evidenceListContainer.appendChild(tbl);
+    }
+
+    async function openEvidenceDetail(evidenceId) {
+        if (!evidenceId) return;
+        try {
+            const [evRes, cocRes, manRes, casesRes] = await Promise.all([
+                apiFetch("/api/evidence/" + encodeURIComponent(evidenceId)),
+                apiFetch("/api/evidence/" + encodeURIComponent(evidenceId) + "/custody"),
+                apiFetch("/api/evidence/" + encodeURIComponent(evidenceId) + "/manifests"),
+                apiFetch("/api/cases")
+            ]);
+            if (!evRes.ok) throw new Error("Evidence record not found");
+            const ev = await evRes.json();
+            const coc = cocRes.ok ? await cocRes.json() : [];
+            const manifests = manRes.ok ? await manRes.json() : [];
+            if (casesRes.ok) {
+                const cList = await casesRes.json();
+                if (Array.isArray(cList)) {
+                    state.cases = cList;
+                    dom.tabCountCases.textContent = String(cList.length);
+                }
+            }
+
+            if (state.selectedEvidenceId !== ev.evidenceId) {
+                state.lastEvidenceVerifyResult = null;
+                state.lastAuditVerifyResult = null;
+            }
+            state.selectedEvidenceId = ev.evidenceId;
+            state.selectedEvidence = ev;
+            state.selectedEvidenceCustody = Array.isArray(coc) ? coc : [];
+            state.selectedEvidenceManifests = Array.isArray(manifests) ? manifests : [];
+
+            if (state.currentAnalysis && state.currentAnalysis.evidenceId === ev.evidenceId) {
+                updateTopIntegrityBadges(ev);
+            }
+            renderEvidenceList();
+            renderEvidenceDetail(ev);
+        } catch (err) {
+            showError("Failed to inspect evidence record: " + err.message);
+        }
+    }
+
+    async function reopenEvidenceAnalysis(evidenceId) {
+        if (!evidenceId) return;
+        hideError();
+        setBusy(true, "REOPENING EVIDENCE " + evidenceId.slice(0, 8) + "...");
+        try {
+            const res = await apiFetch("/api/evidence/" + encodeURIComponent(evidenceId) + "/analysis");
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+            state.batchResult = null;
+            dom.tabBtnCampaign.hidden = true;
+            state.unredactedAnalysis = data;
+            state.redactedAnalysis = null;
+            state.unredactedRawInput = (data.rawHeaderLines || []).join("\n");
+            dom.selectedFileLabel.textContent = data.sourceName || evidenceId;
+
+            if (state.redactPii) {
+                dom.rawHeadersInput.readOnly = true;
+                dom.rawHeadersInput.value = redactRawTextClient(state.unredactedRawInput, data);
+                state.redactedAnalysis = data.piiRedacted ? data : await fetchRedactedFromBackend(data);
+                renderAnalysis(state.redactedAnalysis);
+            } else {
+                dom.rawHeadersInput.readOnly = false;
+                dom.rawHeadersInput.value = state.unredactedRawInput;
+                renderAnalysis(data);
+            }
+            updateInputLineCount();
+            activateTab("overview");
+            showToast("LOADED EVIDENCE " + evidenceId.slice(0, 8));
+        } catch (err) {
+            showError("Unable to open evidence analysis: " + err.message);
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    async function runVerifyEvidenceBytes(evidenceId) {
+        if (!evidenceId) return;
+        hideError();
+        dom.verifyEvidenceBytesBtn.disabled = true;
+        try {
+            const res = await apiFetch("/api/evidence/" + encodeURIComponent(evidenceId) + "/verify-integrity", {
+                method: "POST"
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+            state.lastEvidenceVerifyResult = data;
+            showToast("EVIDENCE: " + data.status);
+            await loadEvidenceList(evidenceId);
+        } catch (err) {
+            showError("Evidence integrity verification failed: " + err.message);
+        } finally {
+            dom.verifyEvidenceBytesBtn.disabled = !state.selectedEvidenceId;
+        }
+    }
+
+    async function runVerifyAuditChain(evidenceId) {
+        if (!evidenceId) return;
+        hideError();
+        dom.verifyAuditChainBtn.disabled = true;
+        try {
+            const res = await apiFetch("/api/evidence/" + encodeURIComponent(evidenceId) + "/verify-audit-chain", {
+                method: "POST"
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+            state.lastAuditVerifyResult = data;
+            showToast("AUDIT CHAIN: " + data.status);
+            await loadEvidenceList(evidenceId);
+        } catch (err) {
+            showError("Audit chain verification failed: " + err.message);
+        } finally {
+            dom.verifyAuditChainBtn.disabled = !state.selectedEvidenceId;
+        }
+    }
+
+    function renderEvidenceDetail(ev) {
+        dom.evidenceDetailTitle.textContent = "EVIDENCE CUSTODY // " + ev.evidenceId;
+        dom.openEvidenceAnalysisBtn.disabled = false;
+        dom.verifyEvidenceBytesBtn.disabled = false;
+        dom.verifyAuditChainBtn.disabled = false;
+        clearNode(dom.evidenceDetailBody);
+
+        // 1. Three Orthogonal Status Cards (Evidence Integrity vs Audit Chain Integrity vs Threat Assessment)
+        const grid = el("div", "custody-status-grid");
+
+        // Card 1: Original Evidence Integrity
+        const intCard = el("div", "custody-card");
+        const intHead = el("div", "custody-card-head");
+        intHead.appendChild(el("span", "custody-card-lbl", "1. ORIGINAL EVIDENCE INTEGRITY"));
+        const intStatus = ev.lastIntegrityStatus || "NOT_VERIFIED";
+        intHead.appendChild(el("span", "badge " + statusClass(intStatus), intStatus));
+        intCard.appendChild(intHead);
+        intCard.appendChild(el("div", "custody-card-meta",
+            "LAST VERIFIED: " + (ev.lastIntegrityVerifiedAtUtc || "NOT_VERIFIED")));
+        if (state.lastEvidenceVerifyResult && state.lastEvidenceVerifyResult.evidenceId === ev.evidenceId) {
+            intCard.appendChild(el("div", "custody-card-detail", state.lastEvidenceVerifyResult.detail || ""));
+        } else {
+            intCard.appendChild(el("div", "custody-card-detail",
+                intStatus === "NOT_VERIFIED"
+                    ? "Preserved original bytes have not been re-hashed yet."
+                    : "Recalculated disk SHA-256 compared against sealed acquisition digest."));
+        }
+        const intBtn = el("button", "btn-mini btn-accent", "VERIFY ORIGINAL EVIDENCE");
+        intBtn.type = "button";
+        intBtn.addEventListener("click", () => runVerifyEvidenceBytes(ev.evidenceId));
+        intCard.appendChild(intBtn);
+        grid.appendChild(intCard);
+
+        // Card 2: Audit Chain Integrity
+        const audCard = el("div", "custody-card");
+        const audHead = el("div", "custody-card-head");
+        audHead.appendChild(el("span", "custody-card-lbl", "2. AUDIT CHAIN INTEGRITY"));
+        const audStatus = ev.lastAuditChainStatus || "NOT_VERIFIED";
+        audHead.appendChild(el("span", "badge " + statusClass(audStatus), audStatus));
+        audCard.appendChild(audHead);
+        audCard.appendChild(el("div", "custody-card-meta",
+            "LAST VERIFIED: " + (ev.lastAuditVerifiedAtUtc || "NOT_VERIFIED")
+            + " · EVENTS: " + (ev.custodyEventCount ?? state.selectedEvidenceCustody.length)));
+        if (state.lastAuditVerifyResult && state.lastAuditVerifyResult.evidenceId === ev.evidenceId) {
+            audCard.appendChild(el("div", "custody-card-detail", state.lastAuditVerifyResult.detail || ""));
+        } else {
+            audCard.appendChild(el("div", "custody-card-detail",
+                "Tamper-evident SHA-256 hash chain from genesis anchor (0000...0000)."));
+        }
+        const audBtn = el("button", "btn-mini btn-accent", "VERIFY AUDIT CHAIN");
+        audBtn.type = "button";
+        audBtn.addEventListener("click", () => runVerifyAuditChain(ev.evidenceId));
+        audCard.appendChild(audBtn);
+        grid.appendChild(audCard);
+
+        // Card 3: Derived Threat Assessment (kept strictly separate)
+        const thrCard = el("div", "custody-card");
+        const thrHead = el("div", "custody-card-head");
+        thrHead.appendChild(el("span", "custody-card-lbl", "3. THREAT ASSESSMENT (DERIVED)"));
+        const linkedCase = ev.associatedCaseId ? state.cases.find((c) => c.caseId === ev.associatedCaseId) : null;
+        if (linkedCase) {
+            thrHead.appendChild(el("span", "badge " + sevClass(linkedCase.riskLevel),
+                linkedCase.riskScore + "/100 " + linkedCase.riskLevel));
+            thrCard.appendChild(thrHead);
+            thrCard.appendChild(el("div", "custody-card-meta",
+                "CASE: " + linkedCase.caseId + " · AUTO: " + linkedCase.automatedVerdict));
+            thrCard.appendChild(el("div", "custody-card-detail",
+                "Derived threat scoring on parsed copies; never combined with byte or audit integrity."));
+        } else {
+            thrHead.appendChild(el("span", "badge " + statusClass(ev.processingStatus), ev.processingStatus || "ACQUIRED"));
+            thrCard.appendChild(thrHead);
+            thrCard.appendChild(el("div", "custody-card-meta",
+                "CASE: " + (ev.associatedCaseId || "UNASSIGNED")));
+            thrCard.appendChild(el("div", "custody-card-detail",
+                "Derived threat scoring is evaluated separately from evidence preservation."));
+        }
+        grid.appendChild(thrCard);
+        dom.evidenceDetailBody.appendChild(grid);
+
+        // 2. Evidence Acquisition Metadata KV Table
+        const metaHdr = el("div", "sec-title", "EVIDENCE ACQUISITION RECORD");
+        metaHdr.style.margin = "6px 0";
+        dom.evidenceDetailBody.appendChild(metaHdr);
+
+        const kv = el("table", "kv");
+        kv.style.marginBottom = "12px";
+        const addKv = (label, valueNodeOrStr, isMono) => {
+            const tr = el("tr");
+            tr.appendChild(el("th", "", label));
+            const td = el("td", isMono ? "mono" : "");
+            if (typeof valueNodeOrStr === "string") td.textContent = valueNodeOrStr;
+            else td.appendChild(valueNodeOrStr);
+            tr.appendChild(td);
+            kv.appendChild(tr);
+        };
+
+        const idRow = el("div", "toolbar-group");
+        idRow.style.alignItems = "center";
+        idRow.style.flexWrap = "wrap";
+        idRow.appendChild(copyableSpan(ev.evidenceId));
+        const copyIdBtn = el("button", "btn-mini", "COPY ID");
+        copyIdBtn.type = "button";
+        copyIdBtn.addEventListener("click", () => copyText(ev.evidenceId, "EVIDENCE ID"));
+        idRow.appendChild(copyIdBtn);
+        addKv("EVIDENCE ID", idRow, true);
+
+        addKv("ORIGINAL FILENAME", ev.originalFilename || "—", true);
+
+        const shaRow = el("div", "toolbar-group");
+        shaRow.style.alignItems = "center";
+        shaRow.style.flexWrap = "wrap";
+        shaRow.appendChild(copyableSpan(ev.originalSha256));
+        const copyShaBtn = el("button", "btn-mini", "COPY SHA-256");
+        copyShaBtn.type = "button";
+        copyShaBtn.addEventListener("click", () => copyText(ev.originalSha256, "ORIGINAL SHA-256"));
+        shaRow.appendChild(copyShaBtn);
+        addKv("ORIGINAL SHA-256", shaRow, true);
+
+        addKv("ORIGINAL FILE SIZE", (ev.originalSizeBytes ?? 0) + " bytes (" + formatBytes(ev.originalSizeBytes) + ")", true);
+        addKv("ACQUIRED (UTC)", ev.acquiredAtUtc || "—", true);
+        addKv("ACQUISITION METHOD", (ev.acquisitionMethod || "—")
+            + (ev.byteRepresentation ? (" · " + ev.byteRepresentation) : ""), true);
+        addKv("CONTENT TYPE", ev.originalContentType || "—", true);
+        addKv("PROCESSING STATUS", ev.processingStatus || "—", true);
+        addKv("APP VERSION", ev.applicationVersion || "—", true);
+
+        // Case association & reassignment control
+        const caseCell = el("div");
+        const curCaseLine = el("div", "toolbar-group");
+        curCaseLine.style.alignItems = "center";
+        if (ev.associatedCaseId) {
+            curCaseLine.appendChild(copyableSpan(ev.associatedCaseId, ev.associatedCaseId, "mono"));
+            const openCaseBtn = el("button", "btn-mini", "INSPECT CASE");
+            openCaseBtn.type = "button";
+            openCaseBtn.addEventListener("click", async () => {
+                state.selectedCaseId = ev.associatedCaseId;
+                activateTab("cases");
+                await loadCases(ev.associatedCaseId);
+            });
+            curCaseLine.appendChild(openCaseBtn);
+        } else {
+            curCaseLine.appendChild(el("span", "mono dim", "UNASSIGNED"));
+        }
+        caseCell.appendChild(curCaseLine);
+
+        if (state.cases.length) {
+            const assocBar = el("div", "assoc-bar");
+            const caseSel = el("select");
+            state.cases.forEach((c) => {
+                const opt = el("option", "", c.caseId + " (" + (c.sourceFilename || "case") + ")");
+                opt.value = c.caseId;
+                if (c.caseId === ev.associatedCaseId) opt.selected = true;
+                caseSel.appendChild(opt);
+            });
+            const noteIn = el("input");
+            noteIn.type = "text";
+            noteIn.placeholder = "Association / reassignment reason...";
+            noteIn.style.flex = "1";
+            noteIn.style.minWidth = "160px";
+            const assocBtn = el("button", "btn-mini btn-accent", "ASSOCIATE CASE");
+            assocBtn.type = "button";
+            assocBtn.addEventListener("click", async () => {
+                const targetCaseId = caseSel.value;
+                if (!targetCaseId) return;
+                const res = await apiFetch("/api/evidence/" + encodeURIComponent(ev.evidenceId) + "/associate-case", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ caseId: targetCaseId, note: noteIn.value })
+                });
+                const payload = await res.json();
+                if (!res.ok) {
+                    showError(payload.error || "Case association failed");
+                    return;
+                }
+                showToast("ASSOCIATED -> " + targetCaseId);
+                await loadEvidenceList(ev.evidenceId);
+            });
+            assocBar.appendChild(caseSel);
+            assocBar.appendChild(noteIn);
+            assocBar.appendChild(assocBtn);
+            caseCell.appendChild(assocBar);
+        }
+
+        if (Array.isArray(ev.caseAssociationHistory) && ev.caseAssociationHistory.length > 1) {
+            const hist = el("div", "note-line mono");
+            hist.textContent = "HISTORY: " + ev.caseAssociationHistory.map((h) =>
+                h.caseId + (h.disassociatedAtUtc ? " [reassigned]" : " [active]")).join(" -> ");
+            caseCell.appendChild(hist);
+        }
+        addKv("ASSOCIATED CASE", caseCell, false);
+        dom.evidenceDetailBody.appendChild(kv);
+
+        // 3. Chain of Custody Hash-Linked Event Timeline
+        const cocHdr = el("div", "sec-title",
+            "CHAIN OF CUSTODY TIMELINE (" + state.selectedEvidenceCustody.length + " HASH-LINKED EVENTS · CLICK ROW FOR HASH DETAILS)");
+        cocHdr.style.margin = "10px 0 6px 0";
+        dom.evidenceDetailBody.appendChild(cocHdr);
+        dom.evidenceDetailBody.appendChild(
+            buildCustodyTimelineElement(state.selectedEvidenceCustody, "No custody events recorded.")
+        );
+
+        // 4. Detached Report Export Manifests (if any)
+        if (state.selectedEvidenceManifests.length) {
+            const manHdr = el("div", "sec-title",
+                "DETACHED REPORT INTEGRITY MANIFESTS (" + state.selectedEvidenceManifests.length + ")");
+            manHdr.style.margin = "14px 0 6px 0";
+            dom.evidenceDetailBody.appendChild(manHdr);
+            const manTbl = el("table", "soc");
+            manTbl.innerHTML = "<thead><tr><th>FORMAT</th><th>REPORT FILE</th><th>REPORT SHA-256</th><th>GENERATED (UTC)</th><th>MANIFEST</th></tr></thead>";
+            const mtb = el("tbody");
+            state.selectedEvidenceManifests.forEach((m) => {
+                const tr = el("tr");
+                tr.appendChild(el("td", "mono", m.reportFormat));
+                tr.appendChild(el("td", "mono", m.reportFilename));
+                tr.appendChild(el("td", "mono")).appendChild(copyableSpan(m.reportSha256));
+                tr.appendChild(el("td", "mono dim", (m.generatedAtUtc || "").replace("T", " ").slice(0, 19)));
+                const dlManBtn = el("button", "btn-mini", "JSON");
+                dlManBtn.type = "button";
+                dlManBtn.addEventListener("click", () => {
+                    downloadBlob(JSON.stringify(m, null, 2), m.reportFilename + ".manifest.json", "application/json");
+                });
+                tr.appendChild(el("td")).appendChild(dlManBtn);
+                mtb.appendChild(tr);
+            });
+            manTbl.appendChild(mtb);
+            dom.evidenceDetailBody.appendChild(manTbl);
+        }
+    }
+
+    // ---------- TAB 8B: CASES ----------
     async function loadCases(selectId) {
         try {
             const res = await apiFetch("/api/cases");
@@ -1827,11 +2401,25 @@
 
     async function openCaseDetail(caseId) {
         try {
-            const res = await apiFetch("/api/cases/" + encodeURIComponent(caseId));
+            const [res, evRes, cocRes, allEvRes] = await Promise.all([
+                apiFetch("/api/cases/" + encodeURIComponent(caseId)),
+                apiFetch("/api/cases/" + encodeURIComponent(caseId) + "/evidence"),
+                apiFetch("/api/cases/" + encodeURIComponent(caseId) + "/custody"),
+                apiFetch("/api/evidence")
+            ]);
             if (!res.ok) throw new Error("Case not found");
             const rec = await res.json();
             state.selectedCaseId = rec.caseId;
             state.selectedCase = rec;
+            state.selectedCaseEvidence = evRes.ok ? await evRes.json() : [];
+            state.selectedCaseCustody = cocRes.ok ? await cocRes.json() : [];
+            if (allEvRes.ok) {
+                const allEv = await allEvRes.json();
+                if (Array.isArray(allEv)) {
+                    state.evidenceList = allEv;
+                    dom.tabCountEvidence.textContent = String(allEv.length);
+                }
+            }
             renderCasesList();
             renderCaseDetail(rec);
         } catch (err) {
@@ -2033,22 +2621,110 @@
         noteRow.appendChild(contentIn);
         noteRow.appendChild(addNoteBtn);
         dom.caseDetailBody.appendChild(noteRow);
+
+        // Associated Evidence Records
+        const evHdr = el("div", "sec-title",
+            "ASSOCIATED EVIDENCE ITEMS (" + (state.selectedCaseEvidence || []).length + ")");
+        evHdr.style.margin = "16px 0 6px 0";
+        dom.caseDetailBody.appendChild(evHdr);
+
+        if (state.selectedCaseEvidence && state.selectedCaseEvidence.length) {
+            const evTbl = el("table", "soc");
+            evTbl.style.marginBottom = "8px";
+            evTbl.innerHTML = "<thead><tr><th>EVIDENCE ID</th><th>SOURCE</th><th>ORIGINAL SHA-256</th><th>EVIDENCE</th><th>AUDIT</th><th>ACTION</th></tr></thead>";
+            const evTb = el("tbody");
+            state.selectedCaseEvidence.forEach((ev) => {
+                const tr = el("tr");
+                tr.appendChild(el("td", "mono")).appendChild(copyableSpan(ev.evidenceId.slice(0, 12) + "...", ev.evidenceId));
+                tr.appendChild(el("td", "mono wrap", ev.originalFilename || "—"));
+                tr.appendChild(el("td", "mono")).appendChild(copyableSpan(ev.originalSha256.slice(0, 12) + "...", ev.originalSha256));
+                const iSt = ev.lastIntegrityStatus || "NOT_VERIFIED";
+                const aSt = ev.lastAuditChainStatus || "NOT_VERIFIED";
+                tr.appendChild(el("td")).appendChild(el("span", "badge " + statusClass(iSt), iSt));
+                tr.appendChild(el("td")).appendChild(el("span", "badge " + statusClass(aSt), aSt));
+                const custBtn = el("button", "btn-mini", "CUSTODY");
+                custBtn.type = "button";
+                custBtn.addEventListener("click", async () => {
+                    state.selectedEvidenceId = ev.evidenceId;
+                    activateTab("evidence");
+                    await loadEvidenceList(ev.evidenceId);
+                });
+                tr.appendChild(el("td")).appendChild(custBtn);
+                evTb.appendChild(tr);
+            });
+            evTbl.appendChild(evTb);
+            dom.caseDetailBody.appendChild(evTbl);
+        } else {
+            dom.caseDetailBody.appendChild(el("div", "empty", "No preserved evidence items currently associated with this case."));
+        }
+
+        const attachableEvidence = (state.evidenceList || []).filter((e) => e.associatedCaseId !== c.caseId);
+        if (attachableEvidence.length) {
+            const attachBar = el("div", "assoc-bar");
+            const evSel = el("select");
+            attachableEvidence.forEach((e) => {
+                const o = el("option", "", e.evidenceId.slice(0, 8) + "... · " + (e.originalFilename || "evidence")
+                    + (e.associatedCaseId ? (" [" + e.associatedCaseId + "]") : " [UNASSIGNED]"));
+                o.value = e.evidenceId;
+                evSel.appendChild(o);
+            });
+            const attachBtn = el("button", "btn-mini btn-accent", "ASSOCIATE EVIDENCE");
+            attachBtn.type = "button";
+            attachBtn.addEventListener("click", async () => {
+                if (!evSel.value) return;
+                const res = await apiFetch("/api/cases/" + encodeURIComponent(c.caseId) + "/evidence", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ evidenceId: evSel.value, note: "Associated via Case Triage workflow" })
+                });
+                const payload = await res.json();
+                if (!res.ok) { showError(payload.error || "Failed to associate evidence"); return; }
+                showToast("EVIDENCE LINKED TO " + c.caseId);
+                await loadCases(c.caseId);
+            });
+            attachBar.appendChild(evSel);
+            attachBar.appendChild(attachBtn);
+            dom.caseDetailBody.appendChild(attachBar);
+        }
+
+        // Case Chain of Custody History
+        const caseCocHdr = el("div", "sec-title",
+            "CASE CHAIN OF CUSTODY HISTORY (" + (state.selectedCaseCustody || []).length + " EVENTS)");
+        caseCocHdr.style.margin = "14px 0 6px 0";
+        dom.caseDetailBody.appendChild(caseCocHdr);
+        dom.caseDetailBody.appendChild(
+            buildCustodyTimelineElement(state.selectedCaseCustody, "No Chain of Custody events recorded for this case.")
+        );
     }
 
     // ---------- TAB 9: EXPORT ----------
+    async function requestTrackedEvidenceExport(evidenceId, format, redactPii) {
+        const res = await apiFetch("/api/evidence/" + encodeURIComponent(evidenceId) + "/export", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ format, redactPii: Boolean(redactPii) })
+        });
+        const payload = await res.json();
+        if (!res.ok) throw new Error(payload.error || ("HTTP " + res.status));
+        return payload;
+    }
+
     function renderExportTab(r) {
-        dom.exportCaseMeta.textContent = (r.caseId || "") + " · " + (r.sourceName || "") + (r.piiRedacted ? " · [PII REDACTED]" : "");
+        dom.exportCaseMeta.textContent = (r.caseId || "")
+            + (r.evidenceId ? (" · EVID:" + r.evidenceId.slice(0, 8)) : "")
+            + " · " + (r.sourceName || "")
+            + (r.piiRedacted ? " · [PII REDACTED]" : "");
         clearNode(dom.exportCardsGrid);
         dom.exportPreviewSection.hidden = true;
         state.activeExportIndex = -1;
 
         const base = (r.sourceName || "artifact").replace(/\.eml$/i, "") + (r.piiRedacted ? "-redacted" : "");
         const items = [
-            { title: "MARKDOWN REPORT (.MD)", desc: "Executive SOC incident report with findings, MITRE ATT&CK, and routing.", ext: base + "-report.md", mime: "text/markdown", content: r.markdownReport || "" },
-            { title: "STIX 2.1 BUNDLE (.JSON)", desc: "Standardized Threat Intelligence bundle (Observed Data, Indicators, Malware/Attack Patterns).", ext: base + "-stix21.json", mime: "application/json", content: r.stixBundleJson || "" },
-            { title: "YARA RULE (.YAR)", desc: "Auto-generated YARA detection rule targeting extracted strings and hashes.", ext: base + ".yar", mime: "text/plain", content: r.yaraRule || "" },
-            { title: "POSTFIX FILTER (.CF)", desc: "Postfix header/sender reject rules for immediate perimeter blocking.", ext: base + "-postfix.cf", mime: "text/plain", content: r.postfixRules || "" },
-            { title: "RAW ANALYSIS JSON", desc: "Complete structured AnalysisResult JSON payload.", ext: base + "-analysis.json", mime: "application/json", content: JSON.stringify(r, null, 2) }
+            { format: "MARKDOWN", title: "MARKDOWN REPORT (.MD)", desc: "Executive SOC incident report with Original Evidence Integrity section, MITRE ATT&CK, and routing.", ext: base + "-report.md", mime: "text/markdown", content: r.markdownReport || "" },
+            { format: "STIX_2_1", title: "STIX 2.1 BUNDLE (.JSON)", desc: "Standardized Threat Intelligence bundle with non-circular evidence integrity metadata.", ext: base + "-stix21.json", mime: "application/json", content: r.stixBundleJson || "" },
+            { format: "YARA", title: "YARA RULE (.YAR)", desc: "Draft YARA detection rule annotated with Evidence ID, SHA-256, and verification status.", ext: base + ".yar", mime: "text/plain", content: r.yaraRule || "" },
+            { format: "POSTFIX", title: "POSTFIX FILTER (.CF)", desc: "Postfix header/sender reject suggestions annotated with Evidence ID and custody status.", ext: base + "-postfix.cf", mime: "text/plain", content: r.postfixRules || "" },
+            { format: "ANALYSIS_JSON", title: "RAW ANALYSIS JSON", desc: "Complete structured AnalysisResult JSON payload.", ext: base + "-analysis.json", mime: "application/json", content: JSON.stringify(r, null, 2) }
         ];
 
         items.forEach((it, idx) => {
@@ -2056,6 +2732,7 @@
             card.appendChild(el("h4", "", it.title));
             card.appendChild(el("p", "", it.desc));
             const acts = el("div", "actions");
+            acts.style.flexWrap = "wrap";
             const prevBtn = el("button", "btn-mini", "PREVIEW");
             prevBtn.type = "button";
             prevBtn.addEventListener("click", () => {
@@ -2070,10 +2747,47 @@
             copyBtn.addEventListener("click", () => copyText(it.content, it.title));
             const dlBtn = el("button", "btn-mini btn-accent", "DOWNLOAD");
             dlBtn.type = "button";
-            dlBtn.addEventListener("click", () => downloadBlob(it.content, it.ext, it.mime));
+            dlBtn.addEventListener("click", async () => {
+                if (r.evidenceId) {
+                    try {
+                        const tracked = await requestTrackedEvidenceExport(r.evidenceId, it.format, r.piiRedacted);
+                        it.content = tracked.content;
+                        downloadBlob(tracked.content, tracked.filename, tracked.mediaType);
+                        showToast("EXPORTED · SHA256:" + tracked.manifest.reportSha256.slice(0, 10) + "...");
+                        return;
+                    } catch (err) {
+                        showError("Tracked report export failed: " + err.message);
+                        return;
+                    }
+                }
+                downloadBlob(it.content, it.ext, it.mime);
+            });
             acts.appendChild(prevBtn);
             acts.appendChild(copyBtn);
             acts.appendChild(dlBtn);
+
+            if (r.evidenceId) {
+                const manBtn = el("button", "btn-mini", "MANIFEST");
+                manBtn.type = "button";
+                manBtn.title = "Export report & download detached SHA-256 integrity manifest (.manifest.json)";
+                manBtn.addEventListener("click", async () => {
+                    try {
+                        const tracked = await requestTrackedEvidenceExport(r.evidenceId, it.format, r.piiRedacted);
+                        it.content = tracked.content;
+                        downloadBlob(tracked.content, tracked.filename, tracked.mediaType);
+                        downloadBlob(
+                            JSON.stringify(tracked.manifest, null, 2),
+                            tracked.filename + ".manifest.json",
+                            "application/json"
+                        );
+                        showToast("REPORT + MANIFEST EXPORTED");
+                    } catch (err) {
+                        showError("Manifest export failed: " + err.message);
+                    }
+                });
+                acts.appendChild(manBtn);
+            }
+
             card.appendChild(acts);
             dom.exportCardsGrid.appendChild(card);
         });
@@ -2317,9 +3031,11 @@
             if (state.currentAnalysis) renderVisualPreview(state.currentAnalysis);
         });
 
+        dom.topEvidenceId.addEventListener("click", () => copyText(dom.topEvidenceId.dataset.copy, "EVIDENCE ID"));
         dom.topCaseId.addEventListener("click", () => copyText(dom.topCaseId.dataset.copy, dom.topCaseId.dataset.copy));
         dom.topSha256.addEventListener("click", () => copyText(dom.topSha256.dataset.copy, "SHA-256"));
 
+        dom.jumpEvidenceBtn.addEventListener("click", () => activateTab("evidence"));
         dom.jumpCasesBtn.addEventListener("click", () => activateTab("cases"));
         dom.jumpExportBtn.addEventListener("click", () => activateTab("export"));
         dom.resetViewBtn.addEventListener("click", () => {
@@ -2330,8 +3046,10 @@
             state.activeExportIndex = -1;
             dom.tabBtnCampaign.hidden = true;
             dom.topArtifactName.textContent = "NO ARTIFACT";
+            dom.topEvidenceId.hidden = true;
             dom.topCaseId.hidden = true;
             dom.topSha256.hidden = true;
+            updateTopIntegrityBadges(null);
             dom.topRiskBadge.textContent = "--/100";
             dom.topRiskBadge.className = "badge sev-INFO";
             dom.topConfBadge.textContent = "--";
@@ -2343,6 +3061,17 @@
             dom.selectedFileLabel.textContent = "ready";
             setLeftMode("editor");
             activateTab("overview");
+        });
+
+        dom.refreshEvidenceBtn.addEventListener("click", () => loadEvidenceList());
+        dom.openEvidenceAnalysisBtn.addEventListener("click", () => {
+            if (state.selectedEvidenceId) reopenEvidenceAnalysis(state.selectedEvidenceId);
+        });
+        dom.verifyEvidenceBytesBtn.addEventListener("click", () => {
+            if (state.selectedEvidenceId) runVerifyEvidenceBytes(state.selectedEvidenceId);
+        });
+        dom.verifyAuditChainBtn.addEventListener("click", () => {
+            if (state.selectedEvidenceId) runVerifyAuditChain(state.selectedEvidenceId);
         });
 
         dom.refreshCasesBtn.addEventListener("click", () => loadCases());
@@ -2370,6 +3099,7 @@
                 clearNode(dom.caseDetailBody);
                 dom.caseDetailBody.appendChild(el("div", "empty", "Select a case on the left."));
                 await loadCases();
+                await loadEvidenceList();
             }
         });
         dom.copyExportPreviewBtn.addEventListener("click", () => copyText(state.activeExportContent, "EXPORT"));
@@ -2400,6 +3130,7 @@
         updateInputLineCount();
         ensureCsrfToken(false).catch(() => {});
         loadCases();
+        loadEvidenceList();
         apiFetch("/api/settings").then((r) => r.ok ? r.json() : null).then(renderSettingsStatus).catch(() => {});
     }
 

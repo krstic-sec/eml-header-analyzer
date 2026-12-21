@@ -1,5 +1,6 @@
 package com.eml.analyzer.model;
 
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -29,7 +30,7 @@ public enum AuthState {
             case "FAIL", "HARDFAIL" -> FAIL;
             case "SOFTFAIL" -> SOFTFAIL;
             case "NEUTRAL", "POLICY" -> NEUTRAL;
-            case "NONE" -> sourceHeaderPresent ? NONE : NOT_EVALUATED;
+            case "NONE", "BESTGUESSPASS" -> sourceHeaderPresent ? NONE : NOT_EVALUATED;
             case "TEMPERROR" -> TEMPERROR;
             case "PERMERROR" -> PERMERROR;
             case "NOT_EVALUATED" -> NOT_EVALUATED;
@@ -68,6 +69,31 @@ public enum AuthState {
             case "VERIFICATION_INCOMPLETE" -> UNAVAILABLE;
             default -> NOT_EVALUATED;
         };
+    }
+
+    public static AuthState fromIndependentDkimList(List<DkimVerificationResult> verifications) {
+        if (verifications == null || verifications.isEmpty()) {
+            return NONE;
+        }
+        boolean anyFail = false;
+        boolean anyInvalid = false;
+        boolean anyPermError = false;
+        boolean anyUnavailable = false;
+        for (DkimVerificationResult dv : verifications) {
+            AuthState st = fromIndependentDkim(dv);
+            if (st == PASS) {
+                return PASS;
+            }
+            if (st == FAIL) anyFail = true;
+            else if (st == INVALID) anyInvalid = true;
+            else if (st == PERMERROR) anyPermError = true;
+            else if (st == UNAVAILABLE) anyUnavailable = true;
+        }
+        if (anyFail) return FAIL;
+        if (anyInvalid) return INVALID;
+        if (anyPermError) return PERMERROR;
+        if (anyUnavailable) return UNAVAILABLE;
+        return NOT_EVALUATED;
     }
 
     public static AuthState fromIndependentDmarc(DmarcEvaluationResult dmarc) {

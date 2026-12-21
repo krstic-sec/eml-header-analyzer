@@ -59,7 +59,7 @@ public class UploadSecurityValidator {
 
         // 2. Seal original bytes & compute SHA-256 BEFORE any charset decoding or normalization
         String safeName = FilenameSanitizer.sanitizeDownloadName(file.getOriginalFilename(), fallbackName);
-        OriginalArtifact artifact = OriginalArtifact.fromUploadedBytes(rawBytes, safeName);
+        OriginalArtifact artifact = OriginalArtifact.fromUploadedBytes(rawBytes, safeName, file.getContentType());
 
         // 3. Decode derived text strictly for RFC 5322 structural validation & downstream parsing
         String derivedContent = artifact.decodeDerivedTextForParsing();

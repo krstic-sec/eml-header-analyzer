@@ -36,7 +36,8 @@ public class EvidenceCorrelationService {
         credGroup.addAll(identityFindings);
         credGroup.addAll(authFindings);
         linkFindings.stream().filter(f -> f.id().startsWith("LNK-DECEPTIVE") || f.id().startsWith("LNK-QUISH") || f.id().startsWith("LNK-PUNY")).forEach(credGroup::add);
-        contentFindings.stream().filter(f -> f.id().equals("CNT-HTML-FORM") || f.id().equals("CNT-HTML-PASSWORD")).forEach(credGroup::add);
+        contentFindings.stream().filter(f -> f.id().equals("CNT-HTML-FORM") || f.id().equals("CNT-HTML-PASSWORD")
+                || f.id().equals("CNT-BRAND-IMPERSONATION") || f.id().equals("CNT-BILLING-LURE")).forEach(credGroup::add);
 
         Set<String> credCats = distinctCategories(credGroup);
         boolean hasCredLure = credGroup.stream().anyMatch(f -> "LINKS".equals(f.category()) || "CONTENT".equals(f.category()));
@@ -59,6 +60,9 @@ public class EvidenceCorrelationService {
         payloadGroup.addAll(attFindings);
         payloadGroup.addAll(identityFindings);
         payloadGroup.addAll(authFindings);
+        // Brand impersonation / billing lure content provides the social-engineering pretext for attachment delivery
+        contentFindings.stream().filter(f -> f.id().equals("CNT-BRAND-IMPERSONATION") || f.id().equals("CNT-BILLING-LURE"))
+                .forEach(payloadGroup::add);
         Set<String> payloadCats = distinctCategories(payloadGroup);
         if (!attFindings.isEmpty() && payloadCats.size() >= 2) {
             boolean highRiskAtt = attFindings.stream().anyMatch(f -> "CRITICAL".equals(f.severity()) || "HIGH".equals(f.severity()));
@@ -117,7 +121,10 @@ public class EvidenceCorrelationService {
     }
 
     private List<Finding> filterByCategory(List<Finding> findings, String category) {
-        return findings.stream().filter(f -> category.equalsIgnoreCase(f.category())).toList();
+        return findings.stream()
+                .filter(f -> category.equalsIgnoreCase(f.category()))
+                .filter(f -> f.baseWeight() > 0 && !"INFO".equalsIgnoreCase(f.severity()))
+                .toList();
     }
 
     private Set<String> distinctCategories(List<Finding> list) {

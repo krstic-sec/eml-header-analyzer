@@ -1,0 +1,13 @@
+Return-Path: <notice@xn--pple-security-v1k.example>
+Received: from mx.xn--pple-security-v1k.example ([93.184.216.144])
+	by mx01.recipient-org.example with ESMTP id A1011;
+	Thu, 18 Dec 2026 02:50:00 +0000
+From: "Device Security" <support@аpple-security.example>
+To: user@recipient-org.example
+Subject: Security Key Confirmation
+Date: Thu, 18 Dec 2026 02:50:00 +0000
+Message-ID: <20261218025000.11@xn--pple-security-v1k.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset="UTF-8"
+
+<html><body><p>Confirm your device key at <a href="https://xn--pple-security-v1k.example/verify">Account Portal</a> or <a href="https://мicrosoft-sso.example/auth">SSO Check</a>.</p></body></html>

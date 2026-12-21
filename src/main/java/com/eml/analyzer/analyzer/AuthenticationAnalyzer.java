@@ -4,6 +4,11 @@ import com.eml.analyzer.model.AddressInfo;
 import com.eml.analyzer.model.ArcValidationResult;
 import com.eml.analyzer.model.AuthProtocolStatus;
 import com.eml.analyzer.model.AuthResults;
+import com.eml.analyzer.model.AuthState;
+import com.eml.analyzer.model.AuthenticationLayerSummary;
+import com.eml.analyzer.model.AuthenticationLayerSummary.CurrentDnsLayer;
+import com.eml.analyzer.model.AuthenticationLayerSummary.IndependentVerificationLayer;
+import com.eml.analyzer.model.AuthenticationLayerSummary.MtaReportedLayer;
 import com.eml.analyzer.model.DkimVerificationResult;
 import com.eml.analyzer.model.DmarcEvaluationResult;
 import com.eml.analyzer.model.DnsDkimKeyRecord;
@@ -110,11 +115,15 @@ public class AuthenticationAnalyzer {
             Matcher m = RECEIVED_SPF_PATTERN.matcher(uncommented);
             if (m.matches()) {
                 String status = m.group(1).toUpperCase(Locale.ROOT);
-                String level = classifyAuthLevel(status);
-                spf = new AuthProtocolStatus("SPF", status, level, "PASS".equals(level), topRspf.trim(), "Received-SPF");
+                AuthState state = AuthState.fromMtaReportedToken(status, true);
+                spf = new AuthProtocolStatus("SPF", status, state.name(), state == AuthState.PASS,
+                        topRspf.trim(), "Received-SPF", state, "MTA_REPORTED_HEADER");
+            } else if (!uncommented.isBlank()) {
+                spf = new AuthProtocolStatus("SPF", "INVALID", AuthState.INVALID.name(), false,
+                        topRspf.trim(), "Received-SPF", AuthState.INVALID, "MTA_REPORTED_HEADER");
             }
         }
-        return new AuthResults(spf, dkim, dmarc, combined, null);
+        return new AuthResults(spf, dkim, dmarc, combined, null, null);
     }
 
     /**
@@ -668,67 +677,50 @@ public class AuthenticationAnalyzer {
             policyDiscoveryStatus = "NOT_PUBLISHED";
         }
 
-        // --- A. Separate SPF Authentication vs. SPF Alignment ---
+        // --- A. Separate SPF Authentication vs. SPF Alignment (STRICTLY INDEPENDENT — NEVER MTA HEADERS) ---
         String spfDomain = extractSpfIdentityDomain(headers, returnPath, null);
         String spfAuthStatus;
         String spfAuthSource;
+        AuthState independentSpfState = AuthState.fromIndependentSpf(spfDns);
         boolean spfEvaluatedIndependently = spfDns != null
                 && spfDns.evaluationResult() != null
-                && Set.of("PASS", "FAIL", "SOFTFAIL", "NEUTRAL", "PERMERROR", "TEMPERROR", "NONE").contains(spfDns.evaluationResult());
+                && Set.of("PASS", "FAIL", "SOFTFAIL", "NEUTRAL", "PERMERROR", "TEMPERROR", "NONE")
+                        .contains(spfDns.evaluationResult().toUpperCase(Locale.ROOT));
 
         if (spfEvaluatedIndependently) {
-            spfAuthStatus = spfDns.evaluationResult();
+            spfAuthStatus = spfDns.evaluationResult().toUpperCase(Locale.ROOT);
             spfAuthSource = "INDEPENDENT_RFC7208";
             if (spfDns.evaluatedDomain() != null) {
                 spfDomain = spfDns.evaluatedDomain();
             }
-        } else if (mtaAuth != null && mtaAuth.spf() != null && mtaAuth.spf().sourceHeader() != null) {
-            spfAuthStatus = mtaAuth.spf().status();
-            spfAuthSource = "MTA_REPORTED (" + mtaAuth.spf().sourceHeader() + ")";
         } else {
-            spfAuthStatus = "NONE";
-            spfAuthSource = "UNAVAILABLE";
+            spfAuthStatus = independentSpfState.name();
+            spfAuthSource = (spfDns != null && spfDns.evaluationResult() != null)
+                    ? "INDEPENDENT_INCOMPLETE (" + spfDns.evaluationResult() + ")"
+                    : "UNAVAILABLE";
         }
 
-        boolean spfAuthenticated = "PASS".equalsIgnoreCase(spfAuthStatus);
+        // Historical MTA Authentication-Results headers must NEVER satisfy independent SPF authentication
+        boolean spfAuthenticated = "INDEPENDENT_RFC7208".equals(spfAuthSource) && "PASS".equalsIgnoreCase(spfAuthStatus);
         boolean spfAligned = spfDomain != null && isDomainAligned(spfDomain, fromDomain, aspf);
         boolean spfDmarcPass = spfAuthenticated && spfAligned;
 
-        // --- B. Separate DKIM Authentication vs. DKIM Alignment ---
+        // --- B. Separate DKIM Authentication vs. DKIM Alignment (STRICTLY CRYPTOGRAPHIC — NEVER MTA HEADERS) ---
         List<String> passingDkimDomains = new ArrayList<>();
         String dkimAuthSource = "NONE";
-        boolean sawCryptoFailureOnAll = false;
+        boolean anyIncompleteDkim = false;
 
         if (dkimVerifications != null && !dkimVerifications.isEmpty()) {
-            boolean anyIncomplete = false;
-            int definiteFailCount = 0;
             for (DkimVerificationResult dv : dkimVerifications) {
                 if ("VERIFIED".equals(dv.status()) && dv.domain() != null && !dv.domain().isBlank()) {
                     passingDkimDomains.add(normalizeDomain(dv.domain()));
                     dkimAuthSource = "INDEPENDENT_RFC6376";
                 } else if ("VERIFICATION_INCOMPLETE".equals(dv.status())) {
-                    anyIncomplete = true;
-                } else {
-                    definiteFailCount++;
+                    anyIncompleteDkim = true;
                 }
             }
-            sawCryptoFailureOnAll = (definiteFailCount == dkimVerifications.size());
-
-            // Fallback to MTA-reported DKIM ONLY for signatures whose independent check was incomplete (e.g. air-gapped),
-            // NEVER overriding a definite local BODY_HASH_MISMATCH or SIGNATURE_FAILED!
-            if (passingDkimDomains.isEmpty() && anyIncomplete && !sawCryptoFailureOnAll
-                    && mtaAuth != null && mtaAuth.dkim() != null && mtaAuth.dkim().passed()) {
-                List<String> mtaDomains = extractMtaPassingDkimDomains(headers);
-                if (!mtaDomains.isEmpty()) {
-                    passingDkimDomains.addAll(mtaDomains);
-                    dkimAuthSource = "MTA_REPORTED_UNVERIFIED";
-                }
-            }
-        } else if (mtaAuth != null && mtaAuth.dkim() != null && mtaAuth.dkim().passed()) {
-            List<String> mtaDomains = extractMtaPassingDkimDomains(headers);
-            if (!mtaDomains.isEmpty()) {
-                passingDkimDomains.addAll(mtaDomains);
-                dkimAuthSource = "MTA_REPORTED_NO_HEADER";
+            if (passingDkimDomains.isEmpty()) {
+                dkimAuthSource = anyIncompleteDkim ? "INDEPENDENT_INCOMPLETE" : "INDEPENDENT_RFC6376_FAILED";
             }
         }
 
@@ -736,7 +728,7 @@ public class AuthenticationAnalyzer {
         boolean dkimAligned = passingDkimDomains.stream().anyMatch(d -> isDomainAligned(d, fromDomain, adkim));
         boolean dkimDmarcPass = dkimAuthenticated && dkimAligned;
 
-        // --- C. Overall DMARC Outcome (strictly separated from policy discovery!) ---
+        // --- C. Overall DMARC Outcome (strictly separated from policy discovery and historical MTA headers!) ---
         boolean anyAlignedPass = spfDmarcPass || dkimDmarcPass;
         String evaluationResult;
         StringBuilder expl = new StringBuilder();
@@ -758,20 +750,35 @@ public class AuthenticationAnalyzer {
             evaluationResult = "PASS";
             expl.append("DMARC PASS under published policy p=").append(effectivePolicy).append(": ");
         } else {
-            boolean authUnknown = "UNAVAILABLE".equals(spfAuthSource)
-                    && (dkimVerifications != null && dkimVerifications.stream().anyMatch(d -> "VERIFICATION_INCOMPLETE".equals(d.status())));
+            boolean spfCouldPotentiallyAlignAndPass = (spfDomain == null || isDomainAligned(spfDomain, fromDomain, aspf))
+                    && (independentSpfState == AuthState.NOT_EVALUATED
+                            || independentSpfState == AuthState.UNAVAILABLE
+                            || independentSpfState == AuthState.TEMPERROR);
+            boolean dkimCouldPotentiallyAlignAndPass = anyIncompleteDkim && dkimVerifications.stream()
+                    .filter(d -> "VERIFICATION_INCOMPLETE".equals(d.status()))
+                    .anyMatch(d -> d.domain() != null && isDomainAligned(d.domain(), fromDomain, adkim));
+            boolean authUnknown = spfCouldPotentiallyAlignAndPass || dkimCouldPotentiallyAlignAndPass;
+
             evaluationResult = authUnknown ? "INDETERMINATE" : "FAIL";
             expl.append("DMARC ").append(evaluationResult)
                     .append(" against published policy p=").append(effectivePolicy)
-                    .append(" (a published DMARC policy does NOT mean the message passed DMARC): ");
+                    .append(authUnknown
+                            ? " (independent verification incomplete; historical MTA headers are never treated as proof): "
+                            : " (a published DMARC policy does NOT mean the message passed DMARC): ");
+        }
+
+        String mtaContext = "";
+        if (mtaAuth != null && (mtaAuth.spf().sourceHeader() != null || mtaAuth.dkim().sourceHeader() != null || mtaAuth.dmarc().sourceHeader() != null)) {
+            mtaContext = String.format(" Historical MTA header reported [spf=%s, dkim=%s, dmarc=%s] (kept separate from independent verification).",
+                    mtaAuth.spf().status(), mtaAuth.dkim().status(), mtaAuth.dmarc().status());
         }
 
         expl.append(String.format(
                 "SPF[status=%s via %s, domain=%s, aligned(%s)=%s -> dmarc=%s]; "
-                        + "DKIM[authenticated=%s via %s, domains=%s, aligned(%s)=%s -> dmarc=%s].",
+                        + "DKIM[authenticated=%s via %s, domains=%s, aligned(%s)=%s -> dmarc=%s].%s",
                 spfAuthStatus, spfAuthSource, spfDomain != null ? spfDomain : "<none>", aspf, spfAligned, spfDmarcPass ? "PASS" : "FAIL",
                 dkimAuthenticated, dkimAuthSource, passingDkimDomains.isEmpty() ? "[]" : passingDkimDomains.toString(),
-                adkim, dkimAligned, dkimDmarcPass ? "PASS" : "FAIL"
+                adkim, dkimAligned, dkimDmarcPass ? "PASS" : "FAIL", mtaContext
         ));
 
         return new DmarcEvaluationResult(
@@ -1338,6 +1345,70 @@ public class AuthenticationAnalyzer {
         return parts.length > 0 ? parts[0].trim().toLowerCase(Locale.ROOT) : null;
     }
 
+    public AuthenticationLayerSummary buildLayerSummary(
+            List<HeaderEntry> headers,
+            AuthResults mtaAuth,
+            List<DkimVerificationResult> dkimVerifications,
+            ArcValidationResult arcValidation,
+            DmarcEvaluationResult dmarcEval,
+            LiveDnsReport liveDns
+    ) {
+        List<String> scopedAr = scopeToTopAuthServId(EmailHeaderUtils.findAllHeaders(headers, "Authentication-Results"));
+        String authServId = scopedAr.isEmpty() ? null : extractAuthServId(scopedAr.get(0));
+        AuthProtocolStatus mtaArc = extractProtocolStatus("ARC", scopedAr, "Authentication-Results");
+        boolean mtaPresent = (mtaAuth != null && !mtaAuth.rawAuthenticationHeaders().isEmpty())
+                || (mtaAuth != null && mtaAuth.spf() != null && mtaAuth.spf().sourceHeader() != null);
+
+        MtaReportedLayer mtaLayer = new MtaReportedLayer(
+                mtaPresent,
+                authServId,
+                mtaAuth != null && mtaAuth.spf() != null ? mtaAuth.spf().standardizedState() : AuthState.NOT_EVALUATED,
+                mtaAuth != null && mtaAuth.dkim() != null ? mtaAuth.dkim().standardizedState() : AuthState.NOT_EVALUATED,
+                mtaAuth != null && mtaAuth.dmarc() != null ? mtaAuth.dmarc().standardizedState() : AuthState.NOT_EVALUATED,
+                mtaArc.standardizedState(),
+                mtaPresent
+                        ? "Historical authentication claims reported by receiving MTA header(s); not independent cryptographic proof."
+                        : "No Authentication-Results or Received-SPF header present in message."
+        );
+
+        IndependentVerificationLayer indLayer = new IndependentVerificationLayer(
+                AuthState.fromIndependentSpf(liveDns != null ? liveDns.spf() : null),
+                AuthState.fromIndependentDkimList(dkimVerifications),
+                AuthState.fromIndependentDmarc(dmarcEval),
+                AuthState.fromIndependentArc(arcValidation),
+                "Independent protocol and cryptographic verification performed directly by EML.FORENSICS."
+        );
+
+        boolean dnsQueried = liveDns != null && !liveDns.airGapped()
+                && (liveDns.spf() == null || (!"AIR_GAPPED".equals(liveDns.spf().evaluationResult())
+                        && !"DISABLED".equals(liveDns.spf().evaluationResult())));
+        Map<String, String> dkimKeyMap = new LinkedHashMap<>();
+        if (liveDns != null && liveDns.dkimKeys() != null) {
+            for (DnsDkimKeyRecord k : liveDns.dkimKeys()) {
+                dkimKeyMap.put(k.queryHost(), k.status());
+            }
+        }
+        String spfDnsStatus = (liveDns == null || liveDns.spf() == null) ? "UNAVAILABLE"
+                : (liveDns.spf().found()
+                        ? "PUBLISHED (" + (liveDns.spf().allQualifier() != null ? liveDns.spf().allQualifier() : "no-all") + ")"
+                        : (liveDns.spf().evaluationResult() != null ? liveDns.spf().evaluationResult() : "NOT_PUBLISHED"));
+        String dmarcDnsStatus = (liveDns == null || liveDns.dmarc() == null) ? "UNAVAILABLE" : liveDns.dmarc().status();
+
+        CurrentDnsLayer dnsLayer = new CurrentDnsLayer(
+                dnsQueried,
+                liveDns != null ? liveDns.targetDomain() : null,
+                spfDnsStatus,
+                dmarcDnsStatus,
+                dkimKeyMap,
+                liveDns != null && liveDns.mxFound(),
+                dnsQueried
+                        ? "Current DNS records retrieved during analysis (reflects present DNS state, separate from historical delivery headers)."
+                        : "Live DNS queries were not executed (air-gapped or offline mode)."
+        );
+
+        return new AuthenticationLayerSummary(mtaLayer, indLayer, dnsLayer);
+    }
+
     private AuthProtocolStatus extractProtocolStatus(String protocol, List<String> authHeaders, String sourceName) {
         Pattern methodAtSegmentStart = Pattern.compile(
                 "(?is)^\\s*" + Pattern.quote(protocol.toLowerCase(Locale.ROOT)) + "\\s*=\\s*([a-zA-Z0-9_-]+)\\b.*$"
@@ -1351,13 +1422,15 @@ public class AuthenticationAnalyzer {
                 Matcher matcher = methodAtSegmentStart.matcher(trimmed);
                 if (matcher.matches()) {
                     String status = matcher.group(1).toUpperCase(Locale.ROOT);
-                    String level = classifyAuthLevel(status);
-                    return new AuthProtocolStatus(protocol, status, level, "PASS".equals(level), trimmed, sourceName);
+                    AuthState state = AuthState.fromMtaReportedToken(status, true);
+                    return new AuthProtocolStatus(protocol, status, state.name(), state == AuthState.PASS,
+                            trimmed, sourceName, state, "MTA_REPORTED_HEADER");
                 }
             }
         }
-        return new AuthProtocolStatus(protocol, "NONE", "WARN", false,
-                "No result reported in Authentication-Results header.", null);
+        return new AuthProtocolStatus(protocol, "NONE", AuthState.NOT_EVALUATED.name(), false,
+                "No result reported in Authentication-Results header.", null,
+                AuthState.NOT_EVALUATED, "NOT_REPORTED_IN_HEADERS");
     }
 
     private List<String> extractMtaPassingDkimDomains(List<HeaderEntry> headers) {
@@ -1466,11 +1539,5 @@ public class AuthenticationAnalyzer {
         int end = s.length();
         while (end > 0 && (s.charAt(end - 1) == ' ' || s.charAt(end - 1) == '\t')) end--;
         return s.substring(0, end);
-    }
-
-    private String classifyAuthLevel(String status) {
-        if ("PASS".equalsIgnoreCase(status)) return "PASS";
-        if (status.contains("FAIL") || status.contains("PERMERROR")) return "FAIL";
-        return "WARN";
     }
 }

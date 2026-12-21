@@ -1,0 +1,52 @@
+Return-Path: <notice@brighthomedaycare.com>
+Received: from mail.brighthomedaycare.com (mail.brighthomedaycare.com [93.184.216.40])
+    by mx.recipient.example with ESMTPS id SYNTHA01;
+    Tue, 15 Dec 2026 09:12:05 +0000
+Authentication-Results: mx.recipient.example;
+    spf=pass (sender IP is 93.184.216.40) smtp.mailfrom=brighthomedaycare.com;
+    dkim=pass (signature was verified) header.d=brighthomedaycare.com;
+    dmarc=bestguesspass action=none header.from=brighthomedaycare.com
+From: "Microsoft 365 Billing" <notice@brighthomedaycare.com>
+To: analyst@recipient.example
+Subject: Action required: review your billing to avoid service interruption
+Date: Tue, 15 Dec 2026 09:12:00 +0000
+Message-ID: <synthetic-a-0001@brighthomedaycare.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="MIXED-A"
+
+--MIXED-A
+Content-Type: multipart/alternative; boundary="ALT-A"
+
+--ALT-A
+Content-Type: text/plain; charset="UTF-8"
+
+Microsoft 365 notice: we could not process your subscription renewal.
+Please review your billing information and confirm your payment method.
+Our updated service terms require all Exchange devices to install the attached
+sync profile. SYNTHETIC TEST FIXTURE - NOT A REAL MESSAGE.
+--ALT-A
+Content-Type: text/html; charset="UTF-8"
+
+<html><body>
+<img src="https://brighthomedaycare.com/assets/microsoft-logo.png" alt="Microsoft logo" width="120" height="40">
+<p>Microsoft 365 notice: we could not process your subscription renewal.</p>
+<p>Please review your billing information and confirm your payment method.</p>
+<p>Our updated service terms require all Exchange devices to install the attached sync profile.</p>
+<p><a href="https://brighthomedaycare.com/billing/review">Review your billing</a></p>
+<p>SYNTHETIC TEST FIXTURE - NOT A REAL MESSAGE.</p>
+</body></html>
+--ALT-A--
+--MIXED-A
+Content-Type: application/x-apple-aspen-config; name="Microsoft_Exchange_Sync.mobileconfig"
+Content-Disposition: attachment; filename="Microsoft_Exchange_Sync.mobileconfig"
+Content-Transfer-Encoding: base64
+
+PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz48IURPQ1RZUEUgcGxpc3QgUFVC
+TElDICItLy9BcHBsZS8vRFREIFBMSVNUIDEuMC8vRU4iICJodHRwOi8vd3d3LmFwcGxlLmNvbS9E
+VERzL1Byb3BlcnR5TGlzdC0xLjAuZHRkIj48cGxpc3QgdmVyc2lvbj0iMS4wIj48ZGljdD48a2V5
+PlBheWxvYWREaXNwbGF5TmFtZTwva2V5PjxzdHJpbmc+RXhjaGFuZ2UgU3luYyAoU1lOVEhFVElD
+IFRFU1QgRklYVFVSRSAtIElORVJUKTwvc3RyaW5nPjxrZXk+UGF5bG9hZFR5cGU8L2tleT48c3Ry
+aW5nPkNvbmZpZ3VyYXRpb248L3N0cmluZz48a2V5PlBheWxvYWRJZGVudGlmaWVyPC9rZXk+PHN0
+cmluZz5leGFtcGxlLnN5bnRoZXRpYy5maXh0dXJlPC9zdHJpbmc+PGtleT5QYXlsb2FkVmVyc2lv
+bjwva2V5PjxpbnRlZ2VyPjE8L2ludGVnZXI+PC9kaWN0PjwvcGxpc3Q+
+--MIXED-A--

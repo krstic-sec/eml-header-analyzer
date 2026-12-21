@@ -5,7 +5,10 @@ import com.eml.analyzer.model.AnalysisResult;
 import com.eml.analyzer.model.ArcValidationResult;
 import com.eml.analyzer.model.AuthProtocolStatus;
 import com.eml.analyzer.model.AuthResults;
+import com.eml.analyzer.model.AuthenticationLayerSummary;
+import com.eml.analyzer.model.AuthenticationLayerSummary.MtaReportedLayer;
 import com.eml.analyzer.model.DmarcEvaluationResult;
+import com.eml.analyzer.model.LookupProvenance;
 import com.eml.analyzer.model.EvidenceCorrelation;
 import com.eml.analyzer.model.Finding;
 import com.eml.analyzer.model.ForensicTimelineEvent;
@@ -128,7 +131,12 @@ public class PiiRedactionService {
                     ra.automatedVerdict(),
                     redactText(ra.executiveSummary(), ctx),
                     ra.categoryScores(),
-                    bds
+                    bds,
+                    ra.coverage(),
+                    ra.coverageScore(),
+                    ra.completedChecks(),
+                    ra.totalIntendedChecks(),
+                    redactText(ra.coverageRationale(), ctx)
             );
         }
 
@@ -255,6 +263,18 @@ public class PiiRedactionService {
                 dmarcEval.evaluationResult(),
                 redactText(dmarcEval.explanation(), ctx)
         );
+        AuthenticationLayerSummary ls = auth != null ? auth.layerSummary() : null;
+        AuthenticationLayerSummary redactedLs = null;
+        if (ls != null) {
+            MtaReportedLayer mta = ls.mtaReported();
+            MtaReportedLayer redactedMta = mta == null ? null : new MtaReportedLayer(
+                    mta.headerPresent(),
+                    redactText(mta.trustedAuthServId(), ctx),
+                    mta.spf(), mta.dkim(), mta.dmarc(), mta.arc(),
+                    redactText(mta.note(), ctx)
+            );
+            redactedLs = new AuthenticationLayerSummary(redactedMta, ls.independentVerification(), ls.currentDns());
+        }
         AuthResults redactedAuth = auth == null ? null : new AuthResults(
                 redactAuthProto(auth.spf(), ctx),
                 redactAuthProto(auth.dkim(), ctx),
@@ -262,7 +282,8 @@ public class PiiRedactionService {
                 auth.rawAuthenticationHeaders() != null
                         ? auth.rawAuthenticationHeaders().stream().map(h -> redactText(h, ctx)).toList()
                         : List.of(),
-                redactedDmarcEval
+                redactedDmarcEval,
+                redactedLs
         );
 
         ArcValidationResult arc = r.arcValidation();
@@ -292,6 +313,24 @@ public class PiiRedactionService {
         List<String> redactedRawLines = redactRawHeaderLines(r.rawHeaderLines(), ctx);
         String redactedHtmlPreview = redactText(r.htmlBodyPreview(), ctx);
 
+        List<LookupProvenance> redactedLookups = new ArrayList<>();
+        if (r.externalLookups() != null) {
+            for (LookupProvenance lp : r.externalLookups()) {
+                redactedLookups.add(new LookupProvenance(
+                        lp.lookupType(),
+                        redactText(lp.queriedValue(), ctx),
+                        lp.dataSource(),
+                        lp.lookupTimestamp(),
+                        lp.resultState(),
+                        redactText(lp.returnedResult(), ctx),
+                        lp.freshnessSeconds(),
+                        lp.ttlSeconds(),
+                        redactText(lp.failureDetail(), ctx),
+                        lp.cached()
+                ));
+            }
+        }
+
         AnalysisResult draft = new AnalysisResult(
                 r.caseId(), r.sourceName(), r.sha256(), r.analyzedAt(), r.processingTimeMs(), r.airGapped(), true,
                 redactedSubject, redactedTo, r.date(), r.messageId(), r.xMailer(),
@@ -305,7 +344,8 @@ public class PiiRedactionService {
                 r.attachments(), r.mimeTree(), r.multipartMismatch(),
                 r.multipartSimilarity(), r.htmlFindings(), redactedHtmlPreview,
                 r.fakeReplyThread(), r.vtEnabled(), r.abuseIpDbEnabled(),
-                redactedHeaders, redactedRawLines, "", "", "", ""
+                redactedHeaders, redactedRawLines, "", "", "", "", redactedLookups,
+                r.evidenceId(), r.evidenceIntegrity()
         );
 
         String markdown = exportService.generateMarkdown(draft);
@@ -327,7 +367,8 @@ public class PiiRedactionService {
                 draft.attachments(), draft.mimeTree(), draft.multipartMismatch(),
                 draft.multipartSimilarity(), draft.htmlFindings(), draft.htmlBodyPreview(),
                 draft.fakeReplyThread(), draft.vtEnabled(), draft.abuseIpDbEnabled(),
-                draft.allHeaders(), draft.rawHeaderLines(), markdown, stix, yara, postfix
+                draft.allHeaders(), draft.rawHeaderLines(), markdown, stix, yara, postfix, draft.externalLookups(),
+                draft.evidenceId(), draft.evidenceIntegrity()
         );
     }
 
@@ -547,7 +588,9 @@ public class PiiRedactionService {
         return new AuthProtocolStatus(
                 p.protocol(), p.status(), p.level(), p.passed(),
                 redactText(p.details(), ctx),
-                redactText(p.sourceHeader(), ctx)
+                redactText(p.sourceHeader(), ctx),
+                p.standardizedState(),
+                p.provenance()
         );
     }
 

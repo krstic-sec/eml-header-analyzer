@@ -1,0 +1,34 @@
+Return-Path: <microsoft-noreply@microsoft.com>
+Received: from mail-relay.microsoft.com (mail-relay.microsoft.com [93.184.216.41])
+    by mx.recipient.example with ESMTPS id SYNTHB01;
+    Tue, 15 Dec 2026 10:01:05 +0000
+Authentication-Results: mx.recipient.example;
+    spf=pass smtp.mailfrom=microsoft.com;
+    dkim=pass header.d=microsoft.com;
+    dmarc=pass action=none header.from=microsoft.com
+From: "Microsoft Billing" <microsoft-noreply@microsoft.com>
+To: analyst@recipient.example
+Subject: Your Microsoft 365 subscription receipt
+Date: Tue, 15 Dec 2026 10:01:00 +0000
+Message-ID: <synthetic-b-0001@microsoft.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="ALT-B"
+
+--ALT-B
+Content-Type: text/plain; charset="UTF-8"
+
+Thank you for your Microsoft 365 subscription. Your monthly renewal was processed.
+You can view your billing information or change your payment method at any time
+in your Microsoft account. These charges are governed by our service terms.
+SYNTHETIC TEST FIXTURE - NOT A REAL MESSAGE.
+--ALT-B
+Content-Type: text/html; charset="UTF-8"
+
+<html><body>
+<img src="https://microsoft.com/assets/microsoft-logo.png" alt="Microsoft" width="120" height="40">
+<p>Thank you for your Microsoft 365 subscription. Your monthly renewal was processed.</p>
+<p>You can view your billing information or change your payment method at any time in your Microsoft account.</p>
+<p>These charges are governed by our service terms.</p>
+<p>SYNTHETIC TEST FIXTURE - NOT A REAL MESSAGE.</p>
+</body></html>
+--ALT-B--

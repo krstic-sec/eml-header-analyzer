@@ -1,0 +1,15 @@
+Return-Path: <alerts@trusted-corp.example>
+Received: from mta01.trusted-corp.example ([93.184.216.10])
+	by mx01.recipient-org.example with ESMTPS id A1003;
+	Thu, 18 Dec 2026 02:10:00 +0000
+Authentication-Results: mx01.recipient-org.example; spf=pass smtp.mailfrom=alerts@trusted-corp.example; dkim=fail (body hash did not verify) header.d=trusted-corp.example
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=trusted-corp.example; s=s2026; h=from:to:subject:date:message-id; bh=vbU6hur70PVO6rvChCmkbdLSjUl2iE08LoVexa4CQc4=; b=Il8D30/H9vQECQRHGytghGSiCLLcrRZCLbRXQLV7J0jsHZibRmItw97im1tMg4zUPe85e1OikKuD8kzaZuAvrMqlaLsKEbS3qm5Z7lhasgiLFNw8EDBhiYHeeI64qLTdmdMgs9QlodAQbt57pTPhkS7mugDWO5asqTxlas794hy+Uf7ab3mmUtHSVC0agajshH7VMwkCZHaSSE577oEMpX7i7eCucTcNLjy1TvrYIFgvvD/JY4IDVvyjuJZa4dqEKGGOAQa8VmAK/evBCI8CL6kBy+1oG/6401oqpoe5BVKQGxo4vKpAir0iTcCxEwkmA3U87NLkjSMTUpfWFOFK0A==
+From: "Trusted Corp Operations" <alerts@trusted-corp.example>
+To: noc-team@recipient-org.example
+Subject: Scheduled Infrastructure Maintenance Notification
+Date: Thu, 18 Dec 2026 02:00:00 +0000
+Message-ID: <20261218020000.1001@trusted-corp.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="UTF-8"
+
+TAMPERED POST-SIGNING PAYLOAD: Download update at https://tampered-drop.example/agent

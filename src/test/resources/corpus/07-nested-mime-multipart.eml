@@ -1,0 +1,59 @@
+Return-Path: <alerts@trusted-corp.example>
+Received: from mta01.trusted-corp.example ([93.184.216.10])
+	by mx01.recipient-org.example with ESMTPS id A1007;
+	Thu, 18 Dec 2026 02:30:00 +0000
+From: alerts@trusted-corp.example
+To: team@recipient-org.example
+Subject: =?UTF-8?Q?Nested_MIME_Digest_=26_Report?=
+Date: Thu, 18 Dec 2026 02:30:00 +0000
+Message-ID: <20261218023000.07@trusted-corp.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="BND"
+
+This is the MIME preamble ignored by RFC 2046 parsers.
+--BND
+Content-Type: multipart/related; boundary="BND_REL"
+
+--BND_REL
+Content-Type: multipart/alternative; boundary="BND_ALT"
+
+--BND_ALT
+Content-Type: text/plain; charset="ISO-8859-1"
+Content-Transfer-Encoding: quoted-printable
+
+Quarterly architecture review summary for operations engineering team.=20
+Portal: https://docs.trusted-corp.example/q4-review
+--BND_ALT
+Content-Type: text/html; charset="UTF-8"
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><p>Quarterly architecture review summary for operations =
+engineering team.</p><img src=3D"cid:logo1"><a href=3D"https://docs.trusted=
+-corp.example/q4-review">Review Portal</a></body></html>
+--BND_ALT--
+--BND_REL
+Content-Type: image/png; name="logo.png"
+Content-ID: <logo1>
+Content-Disposition: inline; filename="logo.png"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=
+--BND_REL--
+--BND
+Content-Type: message/rfc822
+Content-Disposition: inline
+
+From: sub-author@trusted-corp.example
+To: team@recipient-org.example
+Subject: Encapsulated Sub-Message
+Content-Type: text/plain; charset="UTF-8"
+
+Forwarded reference link: https://kb.trusted-corp.example/rfc2046-notes
+--BND
+Content-Type: application/pdf; name="Architecture_Summary.pdf"
+Content-Disposition: attachment; filename="Architecture_Summary.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjcKMSAwIG9iajw8Pj5lbmRvYmoKJSVFT0YK
+--BND--
+MIME epilogue text ignored per RFC 2046.

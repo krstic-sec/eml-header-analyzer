@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
 public final class DefangUtils {
 
     private static final Pattern HOST_IN_TEXT_PATTERN = Pattern.compile(
-            "(?i)(?:https?://)?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)(?:/|:|\\?|#|$|\\s)"
+            "(?iu)(?:https?://)?([\\p{L}\\p{N}](?:[\\p{L}\\p{N}-]{0,61}[\\p{L}\\p{N}])?(?:\\.[\\p{L}\\p{N}](?:[\\p{L}\\p{N}-]{0,61}[\\p{L}\\p{N}])?)+)(?:/|:|\\?|#|$|\\s)"
     );
 
     private DefangUtils() {
@@ -18,18 +18,20 @@ public final class DefangUtils {
         if (rawUrl == null || rawUrl.isBlank()) {
             return "";
         }
-        String trimmed = rawUrl.trim();
+        String trimmed = rawUrl.trim()
+                .replace("[.]", ".")
+                .replace("(.)", ".")
+                .replace("[:]", ":");
         String schemeReplaced = trimmed
                 .replaceFirst("(?i)^https://", "hxxps://")
                 .replaceFirst("(?i)^http://", "hxxp://")
                 .replaceFirst("(?i)^ftp://", "fxp://");
 
-        // Defang dots in authority/host and full URL safely
         int schemeIdx = schemeReplaced.indexOf("://");
         if (schemeIdx >= 0) {
             String scheme = schemeReplaced.substring(0, schemeIdx + 3);
             String rest = schemeReplaced.substring(schemeIdx + 3);
-            int pathIdx = rest.indexOf('/');
+            int pathIdx = firstAuthorityTerminator(rest);
             if (pathIdx >= 0) {
                 String hostPart = rest.substring(0, pathIdx).replace(".", "[.]");
                 String tail = rest.substring(pathIdx);
@@ -40,9 +42,23 @@ public final class DefangUtils {
         return schemeReplaced.replace(".", "[.]");
     }
 
+    private static int firstAuthorityTerminator(String rest) {
+        for (int i = 0; i < rest.length(); i++) {
+            char c = rest.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     public static String extractHost(String rawUrl) {
         if (rawUrl == null || rawUrl.isBlank()) {
             return null;
+        }
+        UrlForensicsUtils.ParsedUrlInfo parsed = UrlForensicsUtils.inspectUrlCandidate(rawUrl, false);
+        if (parsed != null && parsed.targetAsciiHost() != null && !parsed.targetAsciiHost().isBlank()) {
+            return parsed.targetAsciiHost();
         }
         String trimmed = rawUrl.trim();
         try {
@@ -51,7 +67,6 @@ public final class DefangUtils {
                 return uri.getHost().toLowerCase(Locale.ROOT);
             }
         } catch (Exception ignored) {
-            // Fall through to regex extraction
         }
         Matcher m = HOST_IN_TEXT_PATTERN.matcher(trimmed);
         if (m.find()) {
@@ -61,23 +76,7 @@ public final class DefangUtils {
     }
 
     public static String extractHostIfUrlLikeText(String displayText) {
-        if (displayText == null || displayText.isBlank()) {
-            return null;
-        }
-        String clean = displayText.replaceAll("\\s+", " ").trim();
-        // Only treat anchor text as claiming a destination if it contains a scheme or looks like a domain/URL
-        if (!clean.matches("(?i).*(https?://|\\b[a-z0-9-]+\\.[a-z]{2,}(?:/.*)?\\b).*")) {
-            return null;
-        }
-        Matcher m = HOST_IN_TEXT_PATTERN.matcher(clean);
-        if (m.find()) {
-            String candidate = m.group(1).toLowerCase(Locale.ROOT);
-            // Ignore obvious file extensions like invoice.pdf when no scheme is present
-            if (!clean.toLowerCase(Locale.ROOT).contains("http") && candidate.matches(".*\\.(pdf|doc|docx|xls|xlsx|png|jpg|jpeg|gif|txt)$")) {
-                return null;
-            }
-            return candidate;
-        }
-        return null;
+        UrlForensicsUtils.VisibleAnchorClaim claim = UrlForensicsUtils.inspectVisibleAnchorText(displayText);
+        return claim.displayAsciiHost();
     }
 }

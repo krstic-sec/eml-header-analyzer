@@ -1,0 +1,15 @@
+Return-Path: <bounce-771@shady-drop.example>
+Received: from bulk09.shady-drop.example ([93.184.216.222])
+	by mx01.recipient-org.example with ESMTP id A1006;
+	Thu, 18 Dec 2026 02:25:00 +0000
+Authentication-Results: mx01.recipient-org.example; spf=softfail smtp.mailfrom=bounce-771@shady-drop.example; dkim=none; dmarc=fail header.from=trusted-corp.example
+From: "Chief Financial Officer" <cfo@trusted-corp.example>
+Reply-To: "Executive Settlement Desk" <wire-confirm@external-collector.example>
+To: ap-clerk@recipient-org.example
+Subject: Re: Confidential Wire Settlement Today
+Date: Thu, 18 Dec 2026 02:24:50 +0000
+Message-ID: <771@shady-drop.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="UTF-8"
+
+Are you at your desk to process an urgent wire settlement before noon?

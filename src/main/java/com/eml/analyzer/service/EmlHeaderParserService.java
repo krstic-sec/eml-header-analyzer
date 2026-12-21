@@ -1,6 +1,7 @@
 package com.eml.analyzer.service;
 
 import com.eml.analyzer.analyzer.AuthenticationAnalyzer;
+import com.eml.analyzer.analyzer.PhishingContentAnalyzer;
 import com.eml.analyzer.analyzer.RoutingTimelineAnalyzer;
 import com.eml.analyzer.integration.LookupStatus;
 import com.eml.analyzer.model.AbuseIpDbResult;
@@ -9,11 +10,15 @@ import com.eml.analyzer.model.AnalysisResult;
 import com.eml.analyzer.model.ArcValidationResult;
 import com.eml.analyzer.model.AttachmentInfo;
 import com.eml.analyzer.model.AuthResults;
+import com.eml.analyzer.model.AuthenticationLayerSummary;
 import com.eml.analyzer.model.DkimVerificationResult;
 import com.eml.analyzer.model.DmarcEvaluationResult;
+import com.eml.analyzer.model.DnsDkimKeyRecord;
 import com.eml.analyzer.model.DnsDmarcRecord;
 import com.eml.analyzer.model.DnsSpfRecord;
 import com.eml.analyzer.model.DomainMismatchWarning;
+import com.eml.analyzer.model.EvidenceIntegritySummary;
+import com.eml.analyzer.model.EvidenceRecord;
 import com.eml.analyzer.model.ExtractedLink;
 import com.eml.analyzer.model.ForensicTimelineEvent;
 import com.eml.analyzer.model.HeaderEntry;
@@ -21,6 +26,7 @@ import com.eml.analyzer.model.IocGraphData;
 import com.eml.analyzer.model.IpEnrichment;
 import com.eml.analyzer.model.IpEntry;
 import com.eml.analyzer.model.LiveDnsReport;
+import com.eml.analyzer.model.LookupProvenance;
 import com.eml.analyzer.model.OriginalArtifact;
 import com.eml.analyzer.model.RdapDomainInfo;
 import com.eml.analyzer.model.ReceivedHop;
@@ -29,9 +35,11 @@ import com.eml.analyzer.model.UrlHausResult;
 import com.eml.analyzer.model.VirusTotalResult;
 import com.eml.analyzer.security.AnalysisResourceCoordinator;
 import com.eml.analyzer.security.AnalysisResourceCoordinator.LookupHandle;
+import com.eml.analyzer.util.CustodyHashChain;
 import com.eml.analyzer.util.DomainUtils;
 import com.eml.analyzer.util.EmailHeaderUtils;
 import com.eml.analyzer.util.IpAddressUtils;
+import com.eml.analyzer.util.MimeParameterDecoder;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -102,6 +110,7 @@ public class EmlHeaderParserService {
     private final RiskScoringService riskScoringService;
     private final CaseManagementService caseManagementService;
     private final AnalysisResourceCoordinator resourceCoordinator;
+    private final EvidenceCustodyService evidenceCustodyService;
 
     @Autowired
     public EmlHeaderParserService(
@@ -117,7 +126,8 @@ public class EmlHeaderParserService {
             RoutingTimelineAnalyzer routingTimelineAnalyzer,
             RiskScoringService riskScoringService,
             CaseManagementService caseManagementService,
-            AnalysisResourceCoordinator resourceCoordinator
+            AnalysisResourceCoordinator resourceCoordinator,
+            EvidenceCustodyService evidenceCustodyService
     ) {
         this.exportService = exportService;
         this.dnsForensicsService = dnsForensicsService;
@@ -132,6 +142,42 @@ public class EmlHeaderParserService {
         this.riskScoringService = riskScoringService;
         this.caseManagementService = caseManagementService;
         this.resourceCoordinator = Objects.requireNonNull(resourceCoordinator, "resourceCoordinator");
+        this.evidenceCustodyService = evidenceCustodyService != null
+                ? evidenceCustodyService
+                : (caseManagementService != null ? caseManagementService.getEvidenceCustodyService() : null);
+    }
+
+    public EmlHeaderParserService(
+            ReportExportService exportService,
+            DnsForensicsService dnsForensicsService,
+            IpEnrichmentService ipEnrichmentService,
+            RdapService rdapService,
+            UrlHausService urlHausService,
+            VirusTotalService virusTotalService,
+            AbuseIpDbService abuseIpDbService,
+            BodyAndAttachmentParserService bodyParserService,
+            AuthenticationAnalyzer authAnalyzer,
+            RoutingTimelineAnalyzer routingTimelineAnalyzer,
+            RiskScoringService riskScoringService,
+            CaseManagementService caseManagementService,
+            AnalysisResourceCoordinator resourceCoordinator
+    ) {
+        this(
+                exportService,
+                dnsForensicsService,
+                ipEnrichmentService,
+                rdapService,
+                urlHausService,
+                virusTotalService,
+                abuseIpDbService,
+                bodyParserService,
+                authAnalyzer,
+                routingTimelineAnalyzer,
+                riskScoringService,
+                caseManagementService,
+                resourceCoordinator,
+                caseManagementService != null ? caseManagementService.getEvidenceCustodyService() : null
+        );
     }
 
     public EmlHeaderParserService(
@@ -204,6 +250,38 @@ public class EmlHeaderParserService {
         String sha256 = artifact.sha256();
         String effectiveSource = artifact.sourceName();
 
+        EvidenceRecord acquiredEvidence = null;
+        if (evidenceCustodyService != null) {
+            acquiredEvidence = evidenceCustodyService.acquireEvidence(artifact).record();
+            evidenceCustodyService.recordAnalysisStarted(acquiredEvidence.evidenceId(), airGapped);
+        }
+
+        final String trackedEvidenceId = acquiredEvidence != null ? acquiredEvidence.evidenceId() : null;
+        try {
+            return executeAnalysisPipeline(artifact, airGapped, startNanos, sha256, effectiveSource, acquiredEvidence);
+        } catch (RuntimeException | Error ex) {
+            if (evidenceCustodyService != null && trackedEvidenceId != null) {
+                try {
+                    evidenceCustodyService.recordAnalysisFailed(
+                            trackedEvidenceId,
+                            ex.getClass().getSimpleName(),
+                            ex.getMessage()
+                    );
+                } catch (RuntimeException ignored) {
+                }
+            }
+            throw ex;
+        }
+    }
+
+    private AnalysisResult executeAnalysisPipeline(
+            OriginalArtifact artifact,
+            boolean airGapped,
+            long startNanos,
+            String sha256,
+            String effectiveSource,
+            EvidenceRecord acquiredEvidence
+    ) {
         // Derived text representation for RFC 5322 / MIME parsing
         String derivedInput = artifact.decodeDerivedTextForParsing();
         if (derivedInput.isBlank()) {
@@ -216,7 +294,8 @@ public class EmlHeaderParserService {
             throw new IllegalArgumentException("No valid RFC 5322 email headers found in input.");
         }
 
-        String subject = EmailHeaderUtils.findFirstHeader(headers, "Subject");
+        String rawSubject = EmailHeaderUtils.findFirstHeader(headers, "Subject");
+        String subject = MimeParameterDecoder.decodeEncodedWords(rawSubject);
         String to = EmailHeaderUtils.findFirstHeader(headers, "To");
         String date = EmailHeaderUtils.findFirstHeader(headers, "Date");
         String messageId = EmailHeaderUtils.findFirstHeader(headers, "Message-ID");
@@ -301,7 +380,7 @@ public class EmlHeaderParserService {
                     ipHandles.put(ip.ip(), register(allHandles, resourceCoordinator.submitLookup(
                             () -> ipEnrichmentService.enrich(ip, false),
                             () -> fallbackIpEnrichment(ip, LookupStatus.RATE_LIMITED, "Lookup executor saturated"),
-                            () -> fallbackIpEnrichment(ip, LookupStatus.LOOKUP_FAILED, "IP enrichment timed out")
+                            () -> fallbackIpEnrichment(ip, LookupStatus.TIMEOUT, "IP enrichment timed out")
                     )));
                 }
             }
@@ -309,20 +388,22 @@ public class EmlHeaderParserService {
             List<LookupHandle<ExtractedLink>> linkHandles = new ArrayList<>(bodyAnalysis.links().size());
             int linkLookupCount = 0;
             for (ExtractedLink link : bodyAnalysis.links()) {
+                String queryUrl = link.normalizedUrl() != null ? link.normalizedUrl() : link.rawUrl();
                 boolean doQuery = !airGapped
                         && linkLookupCount < AnalysisResourceCoordinator.MAX_LINK_LOOKUPS_PER_ANALYSIS
-                        && link.rawUrl() != null;
+                        && queryUrl != null;
                 if (doQuery) {
                     linkLookupCount++;
                     linkHandles.add(register(allHandles, resourceCoordinator.submitLookup(
-                            () -> withUrlHaus(link, urlHausService.checkUrl(link.rawUrl(), false)),
+                            () -> withUrlHaus(link, urlHausService.checkUrl(queryUrl, false)),
                             () -> withUrlHaus(link, UrlHausResult.skipped("url", LookupStatus.RATE_LIMITED, "Lookup executor saturated")),
-                            () -> withUrlHaus(link, UrlHausResult.skipped("url", LookupStatus.LOOKUP_FAILED, "URLhaus lookup timed out"))
+                            () -> withUrlHaus(link, UrlHausResult.skipped("url", LookupStatus.TIMEOUT, "URLhaus lookup timed out"))
                     )));
                 } else {
                     LookupStatus skipSt = airGapped ? LookupStatus.AIR_GAPPED : LookupStatus.NOT_APPLICABLE;
                     linkHandles.add(LookupHandle.completed(
-                            withUrlHaus(link, UrlHausResult.skipped("url", skipSt, "Skipped"))));
+                            withUrlHaus(link, UrlHausResult.skipped("url", skipSt,
+                                    airGapped ? "Air-gapped mode active" : "Per-analysis link lookup limit or non-HTTP URL"))));
                 }
             }
 
@@ -356,8 +437,8 @@ public class EmlHeaderParserService {
                             ),
                             () -> withAttachmentIntel(
                                     att,
-                                    VirusTotalResult.skipped("file", att.sha256(), LookupStatus.LOOKUP_FAILED, "Attachment enrichment timed out"),
-                                    UrlHausResult.skipped("payload", LookupStatus.LOOKUP_FAILED, "Attachment enrichment timed out")
+                                    VirusTotalResult.skipped("file", att.sha256(), LookupStatus.TIMEOUT, "Attachment enrichment timed out"),
+                                    UrlHausResult.skipped("payload", LookupStatus.TIMEOUT, "Attachment enrichment timed out")
                             )
                     )));
                 }
@@ -390,12 +471,16 @@ public class EmlHeaderParserService {
         DmarcEvaluationResult dmarcEval = authAnalyzer.evaluateDmarc(
                 headers, from, returnPath, mtaAuthResults, dkimVerifications, liveDns, airGapped
         );
+        AuthenticationLayerSummary layerSummary = authAnalyzer.buildLayerSummary(
+                headers, mtaAuthResults, dkimVerifications, arcValidation, dmarcEval, liveDns
+        );
         AuthResults authResults = new AuthResults(
                 mtaAuthResults.spf(),
                 mtaAuthResults.dkim(),
                 mtaAuthResults.dmarc(),
                 mtaAuthResults.rawAuthenticationHeaders(),
-                dmarcEval
+                dmarcEval,
+                layerSummary
         );
 
         // 4. Build chronological Received hops + delay/clock-skew calculation
@@ -430,7 +515,10 @@ public class EmlHeaderParserService {
                 headers, from, returnPath, replyTo, domainWarnings, authResults, dkimVerifications, arcValidation,
                 liveDns, rdapChecks, receivedHops, enrichedLinks, bodyAnalysis.trackingPixels(), bodyAnalysis.qrCodeFindings(),
                 enrichedAttachments, bodyAnalysis.multipartMismatch(), bodyAnalysis.multipartSimilarity(),
-                bodyAnalysis.htmlFindings(), fakeReplyThread, airGapped, analyzedAt
+                bodyAnalysis.htmlFindings(), fakeReplyThread, airGapped, analyzedAt,
+                new PhishingContentAnalyzer.PhishingContentSignals(
+                        subject, bodyAnalysis.plainTextBody(), bodyAnalysis.htmlVisibleText(),
+                        bodyAnalysis.imageAltTexts(), bodyAnalysis.imageFilenames())
         );
 
         // 6. Forensic Timeline & IOC Relationship Graph
@@ -442,6 +530,18 @@ public class EmlHeaderParserService {
 
         long processingTimeMs = Math.max(1L, (System.nanoTime() - startNanos) / 1_000_000L);
         String caseId = "CASE-" + sha256.substring(0, 12).toUpperCase();
+        String lookupIsoTs = DateTimeFormatter.ISO_INSTANT.format(Instant.now());
+        String analyzedAtUtc = CustodyHashChain.nowUtc();
+        List<LookupProvenance> externalLookups = buildLookupProvenance(
+                liveDns, rdapChecks, enrichedIps, enrichedLinks, enrichedAttachments, lookupIsoTs
+        );
+
+        String evidenceId = acquiredEvidence != null ? acquiredEvidence.evidenceId() : null;
+        EvidenceIntegritySummary integritySummary = null;
+        if (evidenceCustodyService != null && evidenceId != null) {
+            EvidenceRecord latestEv = evidenceCustodyService.getEvidence(evidenceId).orElse(acquiredEvidence);
+            integritySummary = evidenceCustodyService.buildIntegritySummary(latestEv, caseId, analyzedAtUtc);
+        }
 
         AnalysisResult draft = new AnalysisResult(
                 caseId, effectiveSource, sha256, analyzedAt, processingTimeMs, airGapped, false,
@@ -455,13 +555,15 @@ public class EmlHeaderParserService {
                 enrichedAttachments, bodyAnalysis.mimeTree(), bodyAnalysis.multipartMismatch(),
                 bodyAnalysis.multipartSimilarity(), bodyAnalysis.htmlFindings(), bodyAnalysis.htmlBodyPreview(),
                 fakeReplyThread, virusTotalService.isEnabled(), abuseIpDbService.isEnabled(),
-                headers, split.rawHeaderLines(), "", "", "", ""
+                headers, split.rawHeaderLines(), "", "", "", "", externalLookups,
+                evidenceId, integritySummary
         );
 
-        String markdown = exportService.generateMarkdown(draft);
-        String stix = exportService.generateStix21Bundle(draft);
-        String yara = exportService.generateYaraRule(draft);
-        String postfix = exportService.generatePostfixRules(draft);
+        String reportGenUtc = CustodyHashChain.nowUtc();
+        String markdown = exportService.generateMarkdown(draft, reportGenUtc);
+        String stix = exportService.generateStix21Bundle(draft, reportGenUtc);
+        String yara = exportService.generateYaraRule(draft, reportGenUtc);
+        String postfix = exportService.generatePostfixRules(draft, reportGenUtc);
 
         AnalysisResult finalized = new AnalysisResult(
                 draft.caseId(), draft.sourceName(), draft.sha256(), draft.analyzedAt(), draft.processingTimeMs(), draft.airGapped(), false,
@@ -476,12 +578,31 @@ public class EmlHeaderParserService {
                 draft.attachments(), draft.mimeTree(), draft.multipartMismatch(),
                 draft.multipartSimilarity(), draft.htmlFindings(), draft.htmlBodyPreview(),
                 draft.fakeReplyThread(), draft.vtEnabled(), draft.abuseIpDbEnabled(),
-                draft.allHeaders(), draft.rawHeaderLines(), markdown, stix, yara, postfix
+                draft.allHeaders(), draft.rawHeaderLines(), markdown, stix, yara, postfix, draft.externalLookups(),
+                evidenceId, integritySummary
         );
 
-        // Persist original untouched evidence bytes separately from case metadata and derived report snapshots
+        // Persist case metadata & derived report snapshots, binding the Evidence ID to the Case
         if (caseManagementService != null) {
             caseManagementService.createOrUpdateFromAnalysis(finalized, artifact);
+        }
+
+        if (evidenceCustodyService != null && evidenceId != null) {
+            Map<String, String> generatedReportHashes = new LinkedHashMap<>();
+            generatedReportHashes.put("markdown", EmailHeaderUtils.sha256Hex(markdown));
+            generatedReportHashes.put("postfix", EmailHeaderUtils.sha256Hex(postfix));
+            generatedReportHashes.put("stix_2_1", EmailHeaderUtils.sha256Hex(stix));
+            generatedReportHashes.put("yara", EmailHeaderUtils.sha256Hex(yara));
+            evidenceCustodyService.recordReportGenerated(evidenceId, caseId, generatedReportHashes, false);
+            evidenceCustodyService.recordAnalysisCompleted(
+                    evidenceId,
+                    caseId,
+                    finalized.riskScore(),
+                    finalized.riskLevel(),
+                    finalized.riskAssessment().automatedVerdict(),
+                    finalized.findings().size(),
+                    processingTimeMs
+            );
         }
         return finalized;
     }
@@ -504,7 +625,7 @@ public class EmlHeaderParserService {
         return register(registry, resourceCoordinator.submitLookup(
                 () -> rdapService.lookupDomain(sourceField, domain, false),
                 () -> new RdapDomainInfo(sourceField, domain, false, false, LookupStatus.RATE_LIMITED, null, null, false, null, nowIso, "Lookup executor saturated"),
-                () -> new RdapDomainInfo(sourceField, domain, true, false, LookupStatus.LOOKUP_FAILED, null, null, false, null, nowIso, "RDAP lookup timed out")
+                () -> new RdapDomainInfo(sourceField, domain, true, false, LookupStatus.TIMEOUT, null, null, false, null, nowIso, "RDAP lookup timed out")
         ));
     }
 
@@ -512,8 +633,10 @@ public class EmlHeaderParserService {
         return new LiveDnsReport(
                 false,
                 fromDomain,
-                new DnsSpfRecord(fromDomain, false, null, null, "WARN", reason),
-                new DnsDmarcRecord(fromDomain != null ? "_dmarc." + fromDomain : null, false, null, "none", null, null, null, "WARN", reason),
+                new DnsSpfRecord(fromDomain, false, null, null, "WARN", reason,
+                        fromDomain, null, "TEMPERROR", null, 0, List.of(), reason),
+                new DnsDmarcRecord(fromDomain != null ? "_dmarc." + fromDomain : null, false, null, "none",
+                        null, null, null, "LOOKUP_FAILED", reason, "r", "r", false),
                 List.of(),
                 List.of(),
                 false,
@@ -528,7 +651,7 @@ public class EmlHeaderParserService {
                 ip.ip(),
                 ip.version(),
                 false,
-                "SKIPPED",
+                status == LookupStatus.TIMEOUT ? "TIMEOUT" : "SKIPPED",
                 "N/A",
                 "--",
                 reason,
@@ -544,7 +667,9 @@ public class EmlHeaderParserService {
     private static ExtractedLink withUrlHaus(ExtractedLink link, UrlHausResult uh) {
         return new ExtractedLink(
                 link.rawUrl(), link.defangedUrl(), link.displayText(), link.targetHost(), link.displayHost(),
-                link.deceptiveMismatch(), link.punycodeHost(), link.decodedHost(), link.sourcePart(), link.note(), uh
+                link.deceptiveMismatch(), link.punycodeHost(), link.decodedHost(), link.sourcePart(), link.note(), uh,
+                link.normalizedUrl(), link.visibleUrl(), link.embeddedCredentials(),
+                link.entityDecoded(), link.percentEncoded(), link.defangedInSource()
         );
     }
 
@@ -552,8 +677,180 @@ public class EmlHeaderParserService {
         return new AttachmentInfo(
                 att.filename(), att.contentType(), att.sizeBytes(), att.sha256(),
                 att.suspicious(), att.rtloDetected(), att.doubleExtension(),
-                att.encryptedZip(), att.zipBombDetected(), att.riskNote(), vt, uh
+                att.encryptedZip(), att.zipBombDetected(), att.riskNote(), vt, uh,
+                att.declaredFilename(), att.detectedMimeType(), att.contentTypeMismatch(),
+                att.duplicateFilename(), att.emptyPayload(), att.malformedEncoding()
         );
+    }
+
+    private List<LookupProvenance> buildLookupProvenance(
+            LiveDnsReport liveDns,
+            List<RdapDomainInfo> rdapChecks,
+            Map<String, IpEnrichment> enrichedIps,
+            List<ExtractedLink> links,
+            List<AttachmentInfo> attachments,
+            String defaultIsoTimestamp
+    ) {
+        List<LookupProvenance> list = new ArrayList<>();
+        long defaultDnsTtl = DnsForensicsService.CACHE_TTL_MS / 1000L;
+
+        if (liveDns != null) {
+            if (liveDns.spf() != null && liveDns.spf().queryDomain() != null) {
+                DnsSpfRecord spf = liveDns.spf();
+                String ev = spf.evaluationResult() != null ? spf.evaluationResult() : "NONE";
+                LookupStatus st = liveDns.airGapped() || "AIR_GAPPED".equals(ev) ? LookupStatus.AIR_GAPPED
+                        : ("DISABLED".equals(ev) ? LookupStatus.DISABLED
+                        : ("TEMPERROR".equals(ev) ? (spf.error() != null && spf.error().toLowerCase().contains("timed out") ? LookupStatus.TIMEOUT : LookupStatus.LOOKUP_FAILED)
+                        : ("FAIL".equals(ev) || "PERMERROR".equals(ev) ? LookupStatus.SUSPICIOUS
+                        : (spf.found() ? LookupStatus.CLEAN : LookupStatus.NO_RESULT))));
+                boolean cached = st.isCompletedTelemetry() && dnsForensicsService.isDnsRecordCached(spf.queryDomain(), "TXT");
+                list.add(new LookupProvenance(
+                        "DNS_SPF", spf.queryDomain(), "Current DNS (TXT / RFC 7208)", defaultIsoTimestamp,
+                        st, spf.found() ? ("eval=" + ev + " (" + spf.record() + ")") : ("eval=" + ev),
+                        st.isCompletedTelemetry() ? 0L : null,
+                        st.isCompletedTelemetry() ? defaultDnsTtl : null,
+                        spf.error(), cached
+                ));
+            }
+            if (liveDns.dmarc() != null && liveDns.dmarc().queryDomain() != null) {
+                DnsDmarcRecord dm = liveDns.dmarc();
+                String dst = dm.status() != null ? dm.status() : "NOT_PUBLISHED";
+                LookupStatus st = liveDns.airGapped() || "AIR_GAPPED".equals(dst) ? LookupStatus.AIR_GAPPED
+                        : ("DISABLED".equals(dst) ? LookupStatus.DISABLED
+                        : ("LOOKUP_FAILED".equals(dst) ? (dm.error() != null && dm.error().toLowerCase().contains("timed out") ? LookupStatus.TIMEOUT : LookupStatus.LOOKUP_FAILED)
+                        : ("INVALID_POLICY".equals(dst) ? LookupStatus.SUSPICIOUS
+                        : (dm.found() ? LookupStatus.CLEAN : LookupStatus.NO_RESULT))));
+                boolean cached = st.isCompletedTelemetry() && dnsForensicsService.isDnsRecordCached(dm.queryDomain(), "TXT");
+                list.add(new LookupProvenance(
+                        "DNS_DMARC", dm.queryDomain(), "Current DNS (TXT / RFC 7489)", defaultIsoTimestamp,
+                        st, dm.found() ? (dst + " (" + dm.record() + ")") : dst,
+                        st.isCompletedTelemetry() ? 0L : null,
+                        st.isCompletedTelemetry() ? defaultDnsTtl : null,
+                        dm.error(), cached
+                ));
+            }
+            if (liveDns.dkimKeys() != null) {
+                for (DnsDkimKeyRecord dk : liveDns.dkimKeys()) {
+                    LookupStatus st = dk.lookupFailed()
+                            ? (dk.error() != null && dk.error().toLowerCase().contains("timed out") ? LookupStatus.TIMEOUT : LookupStatus.LOOKUP_FAILED)
+                            : (dk.hasPublicKey() ? LookupStatus.CLEAN : (dk.found() ? LookupStatus.SUSPICIOUS : LookupStatus.NO_RESULT));
+                    boolean cached = st.isCompletedTelemetry() && dnsForensicsService.isDnsRecordCached(dk.queryHost(), "TXT");
+                    list.add(new LookupProvenance(
+                            "DNS_DKIM_KEY", dk.queryHost(), "Current DNS (TXT / RFC 6376)", defaultIsoTimestamp,
+                            st, dk.status(),
+                            st.isCompletedTelemetry() ? 0L : null,
+                            st.isCompletedTelemetry() ? defaultDnsTtl : null,
+                            dk.error(), cached
+                    ));
+                }
+            }
+        }
+
+        if (rdapChecks != null) {
+            for (RdapDomainInfo r : rdapChecks) {
+                if (r.domain() == null) continue;
+                Long fresh = computeFreshnessSeconds(r.queried(), r.cacheTtlSeconds(), RdapService.CACHE_TTL_MS);
+                list.add(new LookupProvenance(
+                        "RDAP_DOMAIN", r.domain(), "RDAP Registry (rdap.org)",
+                        r.lookupTimestamp() != null ? r.lookupTimestamp() : defaultIsoTimestamp,
+                        r.lookupStatus(),
+                        r.found() ? ("registered=" + r.registrationDate() + ", ageDays=" + r.ageDays()) : r.lookupStatus().name(),
+                        fresh, r.cacheTtlSeconds(), r.error(), r.cached()
+                ));
+            }
+        }
+
+        if (enrichedIps != null) {
+            for (IpEnrichment ip : enrichedIps.values()) {
+                if (ip == null || ip.internal()) continue;
+                SpamhausResult sh = ip.spamhaus();
+                if (sh != null) {
+                    Long fresh = computeFreshnessSeconds(sh.checked(), sh.cacheTtlSeconds(), DnsForensicsService.CACHE_TTL_MS);
+                    list.add(new LookupProvenance(
+                            "DNSBL_SPAMHAUS", ip.ip(), "Spamhaus ZEN DNSBL",
+                            sh.lookupTimestamp() != null ? sh.lookupTimestamp() : defaultIsoTimestamp,
+                            sh.lookupStatus(), sh.description(), fresh, sh.cacheTtlSeconds(),
+                            sh.lookupStatus().isUnavailableOrFailed() ? sh.description() : null, sh.cached()
+                    ));
+                }
+                VirusTotalResult vt = ip.virusTotal();
+                if (vt != null) {
+                    Long fresh = computeFreshnessSeconds(vt.queried(), vt.cacheTtlSeconds(), VirusTotalService.CACHE_TTL_MS);
+                    list.add(new LookupProvenance(
+                            "TI_VIRUSTOTAL_IP", ip.ip(), "VirusTotal API v3",
+                            vt.lookupTimestamp() != null ? vt.lookupTimestamp() : defaultIsoTimestamp,
+                            vt.lookupStatus(),
+                            vt.found() ? (vt.malicious() + "/" + vt.totalEngines() + " malicious") : vt.lookupStatus().name(),
+                            fresh, vt.cacheTtlSeconds(), vt.error(), vt.cached()
+                    ));
+                }
+                AbuseIpDbResult ab = ip.abuseIpDb();
+                if (ab != null) {
+                    Long fresh = computeFreshnessSeconds(ab.queried(), ab.cacheTtlSeconds(), AbuseIpDbService.CACHE_TTL_MS);
+                    list.add(new LookupProvenance(
+                            "TI_ABUSEIPDB_IP", ip.ip(), "AbuseIPDB API v2",
+                            ab.lookupTimestamp() != null ? ab.lookupTimestamp() : defaultIsoTimestamp,
+                            ab.lookupStatus(),
+                            ab.queried() && ab.error() == null ? ("abuseConfidence=" + ab.abuseConfidenceScore() + "%") : ab.lookupStatus().name(),
+                            fresh, ab.cacheTtlSeconds(), ab.error(), ab.cached()
+                    ));
+                }
+            }
+        }
+
+        if (links != null) {
+            for (ExtractedLink l : links) {
+                UrlHausResult uh = l.urlHaus();
+                if (uh == null) continue;
+                Long fresh = computeFreshnessSeconds(uh.queried(), uh.cacheTtlSeconds(), UrlHausService.CACHE_TTL_MS);
+                list.add(new LookupProvenance(
+                        "TI_URLHAUS_URL", l.defangedUrl(), "abuse.ch URLhaus v1",
+                        uh.lookupTimestamp() != null ? uh.lookupTimestamp() : defaultIsoTimestamp,
+                        uh.lookupStatus(),
+                        uh.listed() ? ("LISTED (" + uh.threat() + ")") : uh.lookupStatus().name(),
+                        fresh, uh.cacheTtlSeconds(), uh.error(), uh.cached()
+                ));
+            }
+        }
+
+        if (attachments != null) {
+            for (AttachmentInfo att : attachments) {
+                VirusTotalResult vt = att.virusTotal();
+                if (vt != null) {
+                    Long fresh = computeFreshnessSeconds(vt.queried(), vt.cacheTtlSeconds(), VirusTotalService.CACHE_TTL_MS);
+                    list.add(new LookupProvenance(
+                            "TI_VIRUSTOTAL_HASH", att.sha256(), "VirusTotal API v3",
+                            vt.lookupTimestamp() != null ? vt.lookupTimestamp() : defaultIsoTimestamp,
+                            vt.lookupStatus(),
+                            vt.found() ? (vt.malicious() + "/" + vt.totalEngines() + " malicious") : vt.lookupStatus().name(),
+                            fresh, vt.cacheTtlSeconds(), vt.error(), vt.cached()
+                    ));
+                }
+                UrlHausResult uh = att.urlHaus();
+                if (uh != null) {
+                    Long fresh = computeFreshnessSeconds(uh.queried(), uh.cacheTtlSeconds(), UrlHausService.CACHE_TTL_MS);
+                    list.add(new LookupProvenance(
+                            "TI_URLHAUS_HASH", att.sha256(), "abuse.ch URLhaus v1",
+                            uh.lookupTimestamp() != null ? uh.lookupTimestamp() : defaultIsoTimestamp,
+                            uh.lookupStatus(),
+                            uh.listed() ? ("LISTED (" + uh.threat() + ")") : uh.lookupStatus().name(),
+                            fresh, uh.cacheTtlSeconds(), uh.error(), uh.cached()
+                    ));
+                }
+            }
+        }
+
+        return list;
+    }
+
+    private static Long computeFreshnessSeconds(boolean queried, Long remainingTtlSeconds, long maxWindowMs) {
+        if (!queried) {
+            return null;
+        }
+        if (remainingTtlSeconds == null) {
+            return Long.valueOf(0L);
+        }
+        return Long.valueOf(Math.max(0L, (maxWindowMs / 1000L) - remainingTtlSeconds.longValue()));
     }
 
     private List<DomainMismatchWarning> evaluateDomainMismatches(AddressInfo from, AddressInfo returnPath, AddressInfo replyTo) {

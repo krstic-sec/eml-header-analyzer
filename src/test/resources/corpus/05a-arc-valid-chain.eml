@@ -1,0 +1,19 @@
+Return-Path: <advisories@trusted-corp.example>
+Received: from mta01.trusted-corp.example ([93.184.216.10])
+	by mx01.recipient-org.example with ESMTPS id A1005A;
+	Thu, 18 Dec 2026 02:20:05 +0000
+ARC-Seal: i=2; a=rsa-sha256; cv=pass; d=relay.forwarder.example; s=arc2; b=SqCbMut9WNbhE22mdCzjY5FDKV+8y4C9933HFFk3la4CUuhEZnLf4L+v0f0PiWuWmJsUA1zOFazVUBanlwwxgXZPepBFyq9MI8/K7VJJkFRHBuz6EzwSz67JpyTAJ8Iow4/gdr16ZF/YgXVtwclFF+COkw8A36/KFnLzEFBuF0ETyXkpxts+4l6w3NCbZWu86sVekmso09hQ6YdE1C1sgb89XntPJ0rqzvMC86TrXSF4aOsP0tYAtYmjSIaIFV3XzTkRlZU8whgQCdQH6Ugs89pxokwtuBoZv21CUcv6YNXVNOqTLA/YttvZWNskNVmCc2MORJLjKGy+RQFdQ+H7wA==
+ARC-Message-Signature: i=2; a=rsa-sha256; c=relaxed/relaxed; d=relay.forwarder.example; s=arc2; h=from:to:subject:date:message-id; bh=GgrGumKh0TgHX0PS4yCpQsBdeyBgFdiBmQGGklk20Ws=; b=otZdqR59efqKDUAWa9A+kjQE+bqxW/bwvX10nubBlJ+dqrlvIKMlCun/Kw0is09moB6BaWN5tu6Y8sQmCWqKTYChaA1VZSqhtb5qkoR+VGf3KwRUTF4QfizFV+96Ea8wJI83vrV0XbD11t1K/iZJoQEvhsbzjd+sG8Gro91eeHxpezHOyYah6DcXej4IlmO0ZB0S/kkiUlbXs1pTFcz5/BYLGdTEM0xhr6E/xt0D6UjL66/xf6Yjq8K3mhEliKn4xaZjBZobNRmwkiUDzvBP3bJoxFhBF+H1g3/ehXTuRuBfFlhVgGnWZ9mEeU1Pbv1RNi6jHTWVvbZl54WI8r9pgA==
+ARC-Authentication-Results: i=2; relay.forwarder.example; arc=pass; spf=fail
+ARC-Seal: i=1; a=rsa-sha256; cv=none; d=list.forwarder.example; s=arc1; b=FXIkZgyTLnX8xPusIchQCn//bmxzpOQ0amWFolqcS1VC03Rmqgpxuuir5iMsQv2ZdXfREdQECnNSB6h9CEUnOzDENM5s7Qe78cYMF4+/cFcIKcrlGSR6huq3VE4FVnZMMJnL0B2c9MlRXaGADJ63Fq5alsJ/hrNu3B8/Wq7QQQPfHWT0unQSY04G5HA7Nq+frLdm65vrL3UvFe5CDDvx9cASiUfO72uS5tNqXZIrxxkkb+ltPb11/5gvU4F0AgyWM/baPxvwZi75NWlp1k+SgzQAAc25qRo+jUxVNfGk3JsA4P9Q8OqgQjEQekGqHqQIgKNrX5Sj0WOiTShtiGeJfw==
+ARC-Message-Signature: i=1; a=rsa-sha256; c=relaxed/relaxed; d=list.forwarder.example; s=arc1; h=from:to:subject:date:message-id; bh=GgrGumKh0TgHX0PS4yCpQsBdeyBgFdiBmQGGklk20Ws=; b=i6+2m2t1I36ZYHY5LumHgXFRbHaKFL3XFWV6USw6LZm5Uxpb0NPf2RqsejuQ7Cwko8ZFmRnSvUofsvP7shbkC45l2FwfzARKB4sowqFZIsBAFSlMHly99LNcGeeDTR6nDzD2qAI/CQW+EXacQ9KbZuyI72bPT2UV2bKGQMaWpcuuo8DvPMV4yJD1dLDrYuzzBlUEU5dCHGWN5TPIr8zYWway0GgiElm++2Bme33K1izhhmib4cqY6lGtDFID5Bvrm4R82aNibIQc0T5pRr4SSXmjcpQxdvUE+Ad0z/DvTJ4S3igGVENlNUeBe1BLb2FxqjcaiACmRVXSbpcBv2141A==
+ARC-Authentication-Results: i=1; list.forwarder.example; spf=pass smtp.mailfrom=trusted-corp.example; dmarc=pass
+From: advisories@trusted-corp.example
+To: sec-list@list.forwarder.example
+Subject: [SEC-ADV] Quarterly Patch Rollup
+Date: Thu, 18 Dec 2026 02:20:00 +0000
+Message-ID: <20261218022000.05@trusted-corp.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="UTF-8"
+
+Security mailing list advisory dispatch.

@@ -1,6 +1,7 @@
 package com.eml.analyzer.controller;
 
 import com.eml.analyzer.security.ResourceLimitExceededException;
+import com.eml.analyzer.service.EvidenceNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -52,6 +53,12 @@ public class GlobalApiExceptionHandler {
                 ? "Server resource limit reached. Please retry shortly."
                 : ex.getMessage();
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(Map.of("error", msg));
+    }
+
+    @ExceptionHandler(EvidenceNotFoundException.class)
+    public ResponseEntity<Map<String, String>> handleEvidenceNotFound(EvidenceNotFoundException ex) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(Map.of("error", ex.getMessage() != null ? ex.getMessage() : "Evidence record not found."));
     }
 
     @ExceptionHandler(SecurityException.class)
