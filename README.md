@@ -4,27 +4,35 @@
 **Stack:** Java 21 · Spring Boot 3.4.5 · Maven  
 **Intended Use:** Blue Team operations, SOC triage, email security analysis, and local digital forensics.
 
+**Email Forensics, Chain of Custody & Threat Intelligence Workbench**
+
+> **Development & AI Transparency:** This application was built using an AI-assisted development workflow under the architectural direction, security requirements, and iterative review of the author (`krstic-sec`).
+
 `EML.FORENSICS` is a local-first email forensics and phishing triage workbench. It acquires `.eml` files and raw RFC 5322 messages, preserves unmodified original evidence bytes alongside a tamper-evident local SHA-256 Chain of Custody log, performs independent protocol and cryptographic verification (`SPF`, `DKIM`, `DMARC`, `ARC`), inspects MIME structures, HTML obfuscation, URLs, QR codes, and archive attachments, and produces explainable risk assessments with separated **Risk**, **Confidence**, and **Coverage** metrics.
 
 ---
 
 ## Overview
 
-Email triage typically requires switching between raw header viewers, DNS tools, reputation APIs, MIME decoders, and ad-hoc note files. `EML.FORENSICS` consolidates those workflows into a single local workbench while keeping analytical dimensions strictly separated:
+Email triage typically requires switching between raw header viewers, DNS tools, reputation APIs, MIME decoders, and ad-hoc note files. Phishing and malicious emails remain common initial access vectors; investigation can require inspecting headers, verifying authentication alignment, tracing routing hops, decoding QR codes or obfuscated HTML, preserving evidence integrity, and consulting multiple threat-intelligence feeds. `EML.FORENSICS` consolidates those workflows into a local workbench while keeping analytical dimensions strictly separated:
 
-- **Evidence Integrity** — Cryptographic SHA-256 verification of the preserved original `.eml` bytes against the sealed acquisition digest.
-- **Chain of Custody Integrity** — Verification of the append-only, hash-linked event sequence (`EML.FORENSICS.COC.V1`) independently of the evidence bytes and threat score.
+- **Evidence Integrity** — Cryptographic SHA-256 verification of preserved original `.eml` bytes against the sealed acquisition digest.
+- **Chain of Custody Integrity** — Verification of the append-only, hash-linked event sequence (`EML.FORENSICS.COC.V1`) independently of evidence bytes and threat score.
 - **Risk Scoring** — Six-category severity scoring (`0–100`) driven by active, deduplicated forensic indicators.
-- **Evidence Confidence** — Strength and corroboration of the available evidence (`15–95%`), distinct from risk severity.
-- **Analysis Coverage** — Percentage of applicable forensic checks (`0–100%`) that actually completed across 11 analysis areas.
+- **Evidence Confidence** — Strength and corroboration of available evidence (`15–95%`), distinct from risk severity.
+- **Analysis Coverage** — Percentage of applicable forensic checks (`0–100%`) that completed across 11 analysis areas.
 - **Automated Verdicts** — Derived triage classifications (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`) designed to support—not replace—human analyst judgment.
+
+The workbench is available as a Spring Boot web application (`localhost:8080`) and a standalone Windows desktop launcher (`EML-Forensics`). Key objectives include centralizing `.eml` and raw RFC 5322 parsing; preserving original evidence with stable identifiers and an audit trail; distinguishing reported MTA `Authentication-Results` from independent verification; enriching indicators with OSINT and threat intelligence; correlating findings across security domains; protecting privacy through reversible PII and internal-infrastructure redaction; and persisting SOC cases with incident reports, integrity manifests, and detection drafts.
 
 ---
 
 ## Core Features
 
 ### Email Parsing & Authentication Verification
-- **RFC 5322 Parsing:** Unfolds headers, normalizes `CRLF`/`CR` only on derived working copies, and enforces header count and size ceilings.
+- **RFC 5322 Parsing:** Unfolds headers, normalizes `CRLF`/`CR` only on derived working copies, and enforces header count and size ceilings. Supports single-file analysis, multi-file batch processing, and raw header/email input.
+- **Header Forensics:** Maps unfolded headers to exact source lines so findings can highlight corresponding raw lines; fingerprints exact raw bytes with SHA-256 and generates case IDs (`CASE-<12_HEX>`).
+- **Sender & Thread Analysis:** Checks identity alignment across `From`, `Return-Path`, and `Reply-To`, and detects possible fake `Re:` / `Fwd:` thread hijacking when `In-Reply-To` and `References` are absent. Uses Public Suffix List (PSL) eTLD+1 resolution, Punycode/IDN homograph decoding, and brand impersonation/lure heuristics.
 - **Three-Layer Authentication Separation:** Distinguishes historical receiving-server `Authentication-Results` claims (`mtaReported`) from local engine verification (`independentVerification`) and analysis-time DNS records (`currentDns`).
 - **DKIM (RFC 6376 / RFC 8301 / RFC 8463):** `simple` and `relaxed` header/body canonicalization, `rsa-sha256` and `ed25519-sha256` verification, legacy `rsa-sha1` flagging, bottom-up `h=` header selection, `l=` body-length abuse detection, and DNS public-key lookup.
 - **SPF (RFC 7208):** Recursive evaluation (`ip4`, `ip6`, `a`, `mx`, `include`, `redirect=`) enforcing the 10-DNS-lookup limit and circular-include detection.
@@ -38,11 +46,11 @@ Email triage typically requires switching between raw header viewers, DNS tools,
 - **Sandboxed Visual Preview:** Renders sanitized HTML inside `<iframe sandbox="" referrerpolicy="no-referrer">` after server-side stripping of scripts, event handlers, and external fetches.
 
 ### Enrichment, Scoring, Custody & Exports
-- **DNS & IP Enrichment:** Live DNS (`SPF`, `DMARC`, `DKIM`, `MX`, `BIMI`, `PTR`), Spamhaus ZEN DNSBL, RDAP domain age (`rdap.org`), abuse.ch URLhaus, and optional VirusTotal API v3 / AbuseIPDB API v2 integrations with per-lookup provenance (`UTC` timestamps, cache freshness, `300s` TTL, `3600s` stale fallback, and provider disagreement detection).
-- **Explainable Scoring & Correlation:** Six fixed categories (`IDENTITY`, `AUTHENTICATION`, `INFRASTRUCTURE`, `CONTENT`, `LINKS`, `ATTACHMENTS`) with descending-weight diminishing returns (`100%` / `65%` / `40%`), non-destructive duplicate suppression, and 7 correlation patterns (`CREDENTIAL_HARVESTING`, `MALICIOUS_ATTACHMENT`, `BRAND_IMPERSONATION`, `PAYMENT_FRAUD`, `ACCOUNT_TAKEOVER`, `INFRASTRUCTURE_ABUSE`, `SENDER_SPOOFING`).
+- **DNS & IP Enrichment:** Live DNS (`SPF`, `DMARC`, `DKIM`, `MX`, `BIMI`, `PTR`), Spamhaus ZEN DNSBL, RDAP domain age (`rdap.org`), abuse.ch URLhaus, and optional VirusTotal API v3 / AbuseIPDB API v2 integrations with per-lookup provenance (`UTC` timestamps, cache freshness, `300s` TTL, `3600s` stale fallback, and provider disagreement detection). Lookup failures, rate limits, disabled keys, and air-gapped restrictions remain distinct states and are never treated as clean results.
+- **Explainable Scoring & Correlation:** Six fixed categories (`IDENTITY`, `AUTHENTICATION`, `INFRASTRUCTURE`, `CONTENT`, `LINKS`, `ATTACHMENTS`) with descending-weight diminishing returns (`100%` / `65%` / `40%`), non-destructive duplicate suppression, and seven correlation patterns (`CREDENTIAL_HARVESTING`, `MALICIOUS_ATTACHMENT`, `BRAND_IMPERSONATION`, `PAYMENT_FRAUD`, `ACCOUNT_TAKEOVER`, `INFRASTRUCTURE_ABUSE`, `SENDER_SPOOFING`). Batch analysis can also correlate shared public IPs, ASNs, `X-Mailer` fingerprints, URLs, and domains across messages.
 - **MITRE ATT&CK Mapping:** Maps observed forensic findings to relevant ATT&CK techniques.
-- **PII Redaction:** Server-side transformation producing redacted derived analysis results and exports without modifying original evidence.
-- **Evidence Preservation & Chain of Custody:** Write-once raw byte storage (`evidence/objects/<evidenceId>.eml`), sealed acquisition SHA-256 computed prior to decoding, and append-only hash-linked audit logs (`evidence/audit/<evidenceId>.jsonl`).
+- **PII Redaction:** Server-side transformation produces redacted derived analysis results and exports without modifying original evidence; masks recipient addresses, internal RFC 1918/private IPs, and internal mail server hostnames while preserving external attacker indicators.
+- **Evidence Preservation & Chain of Custody:** Write-once raw byte storage (`evidence/objects/<evidenceId>.eml`), sealed acquisition SHA-256 computed prior to decoding, and append-only hash-linked audit logs (`evidence/audit/<evidenceId>.jsonl`). Acquisition records include evidence ID, byte size, UTC timestamp, method, and application version. Canonical SHA-256 event hashing is anchored to a documented genesis hash; corrections are appended rather than rewriting history. Evidence-byte integrity and audit-chain integrity can be verified independently.
 - **Local Case Management:** Persistent local cases (`OPEN` / `IN_REVIEW` / `CLOSED`), analyst verdicts, finding review classifications, notes, and case-to-evidence association history.
 - **Exports & Detached Manifests:** Backend-generated **Markdown**, **JSON**, **STIX 2.1**, **YARA**, and **Postfix** draft rules, with detached SHA-256 `ReportIntegrityManifest` records on tracked evidence exports.
 
@@ -53,47 +61,21 @@ Email triage typically requires switching between raw header viewers, DNS tools,
 `EML.FORENSICS` uses a Spring Boot 3.4.5 backend serving a static single-page web interface (`index.html`, `app.js`, `styles.css`) with zero external frontend frameworks or CDNs.
 
 ```text
-src/main/java/com/eml/analyzer/
-├── EmlHeaderAnalyzerApplication.java   # Entry point, headless/remote guards, verified port probe
-├── analyzer/      (3 files)            # Protocol, authentication, and phishing content analyzers
-├── benchmark/     (6 files)            # Offline synthetic detection benchmark & confusion matrix
-├── controller/    (5 files)            # Analysis, Case, Evidence, DesktopSystem, GlobalApiExceptionHandler
-├── integration/   (2 files)            # Threat-intelligence verdict models & provenance enums
-├── model/        (57 files)            # Immutable DTOs, findings, custody events, records, manifests
-├── security/     (10 files)            # LocalApiSecurityFilter, SSRF checker, ZIP/upload/HTML guards
-├── service/      (18 files)            # Parser, custody, integrity, scoring, enrichment, export, cases
-└── util/          (8 files)            # DomainUtils (PSL), CustodyHashChain, IP/header utilities
-
-src/main/resources/
-├── application.properties              # Default desktop loopback configuration (127.0.0.1:8080)
-├── application-remote.properties       # Isolated remote/container profile (Bearer auth required)
-└── static/                             # Dark-graphite SOC Web UI (index.html, app.js, styles.css)
-```
-
-### Local Storage Layout
-
-By default, persistent runtime data is stored under `${user.home}/EML-Forensics-Data` (`app.data.dir`):
-
-```text
-EML-Forensics-Data/
-├── config.json                         # Optional local API keys (owner-only permissions where supported)
-├── cases/
-│   └── CASE-<SHA256_12>.json           # Case triage metadata, notes, and associated evidenceIds
-├── evidence/
-│   ├── .tmp/                           # Staging directory swept on startup
-│   ├── objects/<evidenceId>.eml        # Write-once unmodified original evidence bytes
-│   ├── records/<evidenceId>.json       # Sealed EvidenceRecord metadata and verification statuses
-│   └── audit/<evidenceId>.jsonl        # Append-only SHA-256 hash-linked Chain of Custody log
-└── reports/
-    ├── CASE-<SHA256_12>-full.json      # Case analysis snapshot
-    ├── evidence-<evidenceId>-full.json # Per-evidence analysis snapshot
-    └── manifests/<manifestId>.json     # Detached ReportIntegrityManifest SHA-256 records
+### Enrichment, Scoring, Custody & Exports
+- **DNS & IP Enrichment:** Live DNS (`SPF`, `DMARC`, `DKIM`, `MX`, `BIMI`, `PTR`), Spamhaus ZEN DNSBL, RDAP domain age (`rdap.org`), abuse.ch URLhaus, and optional VirusTotal API v3 / AbuseIPDB API v2 integrations with per-lookup provenance (`UTC` timestamps, cache freshness, `300s` TTL, `3600s` stale fallback, and provider disagreement detection). Lookup failures, rate limits, disabled keys, and air-gapped restrictions remain distinct states and are never treated as clean results.
+- **Explainable Scoring & Correlation:** Six fixed categories (`IDENTITY`, `AUTHENTICATION`, `INFRASTRUCTURE`, `CONTENT`, `LINKS`, `ATTACHMENTS`) with descending-weight diminishing returns (`100%` / `65%` / `40%`), non-destructive duplicate suppression, and seven correlation patterns (`CREDENTIAL_HARVESTING`, `MALICIOUS_ATTACHMENT`, `BRAND_IMPERSONATION`, `PAYMENT_FRAUD`, `ACCOUNT_TAKEOVER`, `INFRASTRUCTURE_ABUSE`, `SENDER_SPOOFING`). Batch analysis can also correlate shared public IPs, ASNs, `X-Mailer` fingerprints, URLs, and domains across messages.
+- **MITRE ATT&CK Mapping:** Maps observed forensic findings to relevant ATT&CK techniques.
+- **PII Redaction:** Server-side transformation produces redacted derived analysis results and exports without modifying original evidence; masks recipient addresses, internal RFC 1918/private IPs, and internal mail server hostnames while preserving external attacker indicators.
+- **Evidence Preservation & Chain of Custody:** Write-once raw byte storage (`evidence/objects/<evidenceId>.eml`), sealed acquisition SHA-256 computed prior to decoding, and append-only hash-linked audit logs (`evidence/audit/<evidenceId>.jsonl`). Acquisition records include evidence ID, byte size, UTC timestamp, method, and application version. Canonical SHA-256 event hashing is anchored to a documented genesis hash; corrections are appended rather than rewriting history. Evidence-byte integrity and audit-chain integrity can be verified independently.
+- **Local Case Management:** Persistent local cases (`OPEN` / `IN_REVIEW` / `CLOSED`), analyst verdicts, finding review classifications, notes, and case-to-evidence association history.
+- **Exports & Detached Manifests:** Backend-generated **Markdown**, **JSON**, **STIX 2.1**, **YARA**, and **Postfix** draft rules, with detached SHA-256 `ReportIntegrityManifest` records on tracked evidence exports.
 ```
 
 ---
 
 ## Security Engineering
 
+### Security Engineering
 - **SSRF & DNS Rebinding Mitigation:** `SsrfSafeUrlChecker` restricts schemes to `http`/`https`, rejects embedded credentials and internal/loopback/link-local/metadata/private IPv4 & IPv6 ranges (including IPv4-mapped IPv6 and transition ranges), resolves hostnames once, and connects directly to the validated pinned IP address while preserving TLS hostname verification and SNI.
 - **Bounded HTTP & Chunked Transfer Handling:** Response reading uses overflow-safe subtraction bounds (`chunkSize > maxBytes - total`) and incremental `4,096`-byte streaming buffers instead of upfront `new byte[chunkSize]` allocations.
 - **Archive & Upload Safety:** Streaming byte ceilings (`25 MB` per file / raw text, `75 MB` batch), magic-byte validation, ZIP bomb guards (compressed size, compression ratio, entry count, and nesting depth limits), and pre-allocation PNG/image dimension checks before QR decoding.
@@ -183,7 +165,7 @@ java -jar target/eml-header-analyzer-2.0.0.jar --server.port=9090 --app.desktop.
 
 Isolated `remote` profile:
 ```bash
-EML_REMOTE_API_TOKEN="replace-with-random-token-at-least-24-chars" \
+EML_REMOTE_API_TOKEN="replace-with-random-token-at-least-24-chars" \\
   java -Djava.awt.headless=true -jar target/eml-header-analyzer-2.0.0.jar --spring.profiles.active=remote
 ```
 
@@ -199,13 +181,15 @@ The provided [Dockerfile](Dockerfile) uses a multi-stage `eclipse-temurin:21` bu
 
 ```bash
 docker build -t eml-forensics:2.0.0 .
-docker run --rm -p 127.0.0.1:8080:8080 \
-  -e EML_REMOTE_API_TOKEN="replace-with-random-token-at-least-24-chars" \
-  -v eml-forensics-data:/app/data \
+docker run --rm -p 127.0.0.1:8080:8080 \\
+  -e EML_REMOTE_API_TOKEN="replace-with-random-token-at-least-24-chars" \\
+  -v eml-forensics-data:/app/data \\
   eml-forensics:2.0.0
 ```
 
 > **Note:** Docker build and runtime execution were **not** executed during verification on this Windows host because Docker is not installed.
+
+VirusTotal and AbuseIPDB keys can also be configured through the **SETTINGS** modal and stored locally in `${user.home}/EML-Forensics-Data/config.json`, or supplied as `VT_API_KEY` and `ABUSEIPDB_API_KEY` environment variables.
 
 ---
 
@@ -322,5 +306,8 @@ Further documentation:
 ## Author
 
 - **Repository:** [https://github.com/krstic-sec/eml-header-analyzer](https://github.com/krstic-sec/eml-header-analyzer)
+- **GitHub:** [krstic-sec](https://github.com/krstic-sec)
+- **LinkedIn:** [Luka Krstić](https://www.linkedin.com/in/luka-krstic1/)
+- **TryHackMe:** [KrsticSec](https://tryhackme.com/p/KrsticSec)
 
 This project was developed with AI-assisted coding support under author-directed architecture, security requirements, iterative auditing, and verification against the live implementation and automated test suite.
