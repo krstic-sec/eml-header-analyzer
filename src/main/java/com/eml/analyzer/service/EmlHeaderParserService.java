@@ -4,6 +4,7 @@ import com.eml.analyzer.analyzer.AuthenticationAnalyzer;
 import com.eml.analyzer.analyzer.PhishingContentAnalyzer;
 import com.eml.analyzer.analyzer.RoutingTimelineAnalyzer;
 import com.eml.analyzer.integration.LookupStatus;
+import com.eml.analyzer.integration.ThreatIntelVerdict;
 import com.eml.analyzer.model.AbuseIpDbResult;
 import com.eml.analyzer.model.AddressInfo;
 import com.eml.analyzer.model.AnalysisResult;
@@ -28,6 +29,7 @@ import com.eml.analyzer.model.IpEntry;
 import com.eml.analyzer.model.LiveDnsReport;
 import com.eml.analyzer.model.LookupProvenance;
 import com.eml.analyzer.model.OriginalArtifact;
+import com.eml.analyzer.model.ProviderDisagreement;
 import com.eml.analyzer.model.RdapDomainInfo;
 import com.eml.analyzer.model.ReceivedHop;
 import com.eml.analyzer.model.SpamhausResult;
@@ -71,7 +73,7 @@ import java.util.regex.Pattern;
  *   <li>Binary magic-byte signature &amp; header NUL/control-byte inspection ({@code UploadSecurityValidator}).</li>
  *   <li>Cryptographic evidence {@code SHA-256} calculation over raw untouched bytes prior to character decoding,
  *       plus deterministic {@code CASE-<SHA256_12>} identifier generation.</li>
- *   <li>Write-once, unmodified byte archival in {@code evidence/CASE-<ID>.eml} ({@code CaseManagementService}).</li>
+ *   <li>Write-once, unmodified byte archival in {@code evidence/objects/<evidenceId>.eml} ({@code EvidenceCustodyService}).</li>
  * </ol>
  *
  * <p><b>Operations performed exclusively on Derived / Normalized Data (never mutating original bytes):</b></p>
@@ -509,6 +511,10 @@ public class EmlHeaderParserService {
 
         List<IpEntry> orderedIps = collectOrderedIps(receivedHops);
         String analyzedAt = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z"));
+        List<ProviderDisagreement> intelDisagreements = detectProviderDisagreements(enrichedIps, enrichedAttachments);
+
+        boolean hasHtmlBody = (bodyAnalysis.htmlBodyPreview() != null && !bodyAnalysis.htmlBodyPreview().isBlank())
+                || (bodyAnalysis.htmlVisibleText() != null && !bodyAnalysis.htmlVisibleText().isBlank());
 
         // 5. Standardized Findings, Evidence Correlation & Explainable Risk Assessment
         RiskScoringService.ScoringOutput scoring = riskScoringService.evaluate(
@@ -518,7 +524,9 @@ public class EmlHeaderParserService {
                 bodyAnalysis.htmlFindings(), fakeReplyThread, airGapped, analyzedAt,
                 new PhishingContentAnalyzer.PhishingContentSignals(
                         subject, bodyAnalysis.plainTextBody(), bodyAnalysis.htmlVisibleText(),
-                        bodyAnalysis.imageAltTexts(), bodyAnalysis.imageFilenames())
+                        bodyAnalysis.imageAltTexts(), bodyAnalysis.imageFilenames()),
+                intelDisagreements,
+                hasHtmlBody
         );
 
         // 6. Forensic Timeline & IOC Relationship Graph
@@ -556,7 +564,7 @@ public class EmlHeaderParserService {
                 bodyAnalysis.multipartSimilarity(), bodyAnalysis.htmlFindings(), bodyAnalysis.htmlBodyPreview(),
                 fakeReplyThread, virusTotalService.isEnabled(), abuseIpDbService.isEnabled(),
                 headers, split.rawHeaderLines(), "", "", "", "", externalLookups,
-                evidenceId, integritySummary
+                evidenceId, integritySummary, intelDisagreements
         );
 
         String reportGenUtc = CustodyHashChain.nowUtc();
@@ -579,7 +587,7 @@ public class EmlHeaderParserService {
                 draft.multipartSimilarity(), draft.htmlFindings(), draft.htmlBodyPreview(),
                 draft.fakeReplyThread(), draft.vtEnabled(), draft.abuseIpDbEnabled(),
                 draft.allHeaders(), draft.rawHeaderLines(), markdown, stix, yara, postfix, draft.externalLookups(),
-                evidenceId, integritySummary
+                evidenceId, integritySummary, draft.intelDisagreements()
         );
 
         // Persist case metadata & derived report snapshots, binding the Evidence ID to the Case
@@ -704,12 +712,18 @@ public class EmlHeaderParserService {
                         : ("FAIL".equals(ev) || "PERMERROR".equals(ev) ? LookupStatus.SUSPICIOUS
                         : (spf.found() ? LookupStatus.CLEAN : LookupStatus.NO_RESULT))));
                 boolean cached = st.isCompletedTelemetry() && dnsForensicsService.isDnsRecordCached(spf.queryDomain(), "TXT");
+                Map<String, String> meta = new LinkedHashMap<>();
+                meta.put("evaluationResult", ev);
+                meta.put("dnsLookupCount", String.valueOf(spf.dnsLookupCount()));
+                if (spf.evaluatedClientIp() != null) meta.put("clientIp", spf.evaluatedClientIp());
                 list.add(new LookupProvenance(
-                        "DNS_SPF", spf.queryDomain(), "Current DNS (TXT / RFC 7208)", defaultIsoTimestamp,
-                        st, spf.found() ? ("eval=" + ev + " (" + spf.record() + ")") : ("eval=" + ev),
+                        "DNS_SPF", "DOMAIN", spf.queryDomain(), "Current DNS (TXT / RFC 7208)", defaultIsoTimestamp,
+                        st, ThreatIntelVerdict.fromLookupStatus(st, false),
+                        spf.found() ? ("eval=" + ev + " (" + spf.record() + ")") : ("eval=" + ev),
+                        null,
                         st.isCompletedTelemetry() ? 0L : null,
                         st.isCompletedTelemetry() ? defaultDnsTtl : null,
-                        spf.error(), cached
+                        spf.error(), cached, false, meta
                 ));
             }
             if (liveDns.dmarc() != null && liveDns.dmarc().queryDomain() != null) {
@@ -721,12 +735,17 @@ public class EmlHeaderParserService {
                         : ("INVALID_POLICY".equals(dst) ? LookupStatus.SUSPICIOUS
                         : (dm.found() ? LookupStatus.CLEAN : LookupStatus.NO_RESULT))));
                 boolean cached = st.isCompletedTelemetry() && dnsForensicsService.isDnsRecordCached(dm.queryDomain(), "TXT");
+                Map<String, String> meta = new LinkedHashMap<>();
+                meta.put("status", dst);
+                if (dm.policy() != null) meta.put("policy", dm.policy());
                 list.add(new LookupProvenance(
-                        "DNS_DMARC", dm.queryDomain(), "Current DNS (TXT / RFC 7489)", defaultIsoTimestamp,
-                        st, dm.found() ? (dst + " (" + dm.record() + ")") : dst,
+                        "DNS_DMARC", "DOMAIN", dm.queryDomain(), "Current DNS (TXT / RFC 7489)", defaultIsoTimestamp,
+                        st, ThreatIntelVerdict.fromLookupStatus(st, false),
+                        dm.found() ? (dst + " (" + dm.record() + ")") : dst,
+                        null,
                         st.isCompletedTelemetry() ? 0L : null,
                         st.isCompletedTelemetry() ? defaultDnsTtl : null,
-                        dm.error(), cached
+                        dm.error(), cached, false, meta
                 ));
             }
             if (liveDns.dkimKeys() != null) {
@@ -735,12 +754,17 @@ public class EmlHeaderParserService {
                             ? (dk.error() != null && dk.error().toLowerCase().contains("timed out") ? LookupStatus.TIMEOUT : LookupStatus.LOOKUP_FAILED)
                             : (dk.hasPublicKey() ? LookupStatus.CLEAN : (dk.found() ? LookupStatus.SUSPICIOUS : LookupStatus.NO_RESULT));
                     boolean cached = st.isCompletedTelemetry() && dnsForensicsService.isDnsRecordCached(dk.queryHost(), "TXT");
+                    Map<String, String> meta = new LinkedHashMap<>();
+                    if (dk.selector() != null) meta.put("selector", dk.selector());
+                    if (dk.domain() != null) meta.put("domain", dk.domain());
+                    if (dk.keyType() != null) meta.put("keyType", dk.keyType());
                     list.add(new LookupProvenance(
-                            "DNS_DKIM_KEY", dk.queryHost(), "Current DNS (TXT / RFC 6376)", defaultIsoTimestamp,
-                            st, dk.status(),
+                            "DNS_DKIM_KEY", "DOMAIN", dk.queryHost(), "Current DNS (TXT / RFC 6376)", defaultIsoTimestamp,
+                            st, ThreatIntelVerdict.fromLookupStatus(st, false),
+                            dk.status(), null,
                             st.isCompletedTelemetry() ? 0L : null,
                             st.isCompletedTelemetry() ? defaultDnsTtl : null,
-                            dk.error(), cached
+                            dk.error(), cached, false, meta
                     ));
                 }
             }
@@ -749,13 +773,22 @@ public class EmlHeaderParserService {
         if (rdapChecks != null) {
             for (RdapDomainInfo r : rdapChecks) {
                 if (r.domain() == null) continue;
-                Long fresh = computeFreshnessSeconds(r.queried(), r.cacheTtlSeconds(), RdapService.CACHE_TTL_MS);
+                boolean stale = r.lookupStatus() == LookupStatus.STALE;
+                String ts = r.lookupTimestamp() != null ? r.lookupTimestamp() : defaultIsoTimestamp;
+                Long fresh = computeFreshnessSeconds(r.queried(), r.cacheTtlSeconds(), RdapService.CACHE_TTL_MS, ts, defaultIsoTimestamp, stale);
+                Map<String, String> meta = new LinkedHashMap<>();
+                if (r.sourceField() != null) meta.put("sourceField", r.sourceField());
+                if (r.registrationDate() != null) meta.put("registrationDate", r.registrationDate());
+                if (r.ageDays() != null) meta.put("ageDays", String.valueOf(r.ageDays()));
+                meta.put("newlyRegistered", String.valueOf(r.newlyRegistered()));
+                if (r.registrar() != null) meta.put("registrar", r.registrar());
+                String ret = r.found()
+                        ? ((stale ? "STALE: " : "") + "registered=" + r.registrationDate() + ", ageDays=" + r.ageDays())
+                        : r.lookupStatus().name();
                 list.add(new LookupProvenance(
-                        "RDAP_DOMAIN", r.domain(), "RDAP Registry (rdap.org)",
-                        r.lookupTimestamp() != null ? r.lookupTimestamp() : defaultIsoTimestamp,
-                        r.lookupStatus(),
-                        r.found() ? ("registered=" + r.registrationDate() + ", ageDays=" + r.ageDays()) : r.lookupStatus().name(),
-                        fresh, r.cacheTtlSeconds(), r.error(), r.cached()
+                        "RDAP_DOMAIN", "DOMAIN", r.domain(), "RDAP Registry (rdap.org)",
+                        ts, r.lookupStatus(), ThreatIntelVerdict.fromLookupStatus(r.lookupStatus(), stale),
+                        ret, null, fresh, r.cacheTtlSeconds(), r.error(), r.cached(), stale, meta
                 ));
             }
         }
@@ -763,36 +796,125 @@ public class EmlHeaderParserService {
         if (enrichedIps != null) {
             for (IpEnrichment ip : enrichedIps.values()) {
                 if (ip == null || ip.internal()) continue;
+                String baseIpTs = ip.lookupTimestamp() != null ? ip.lookupTimestamp() : defaultIsoTimestamp;
+
+                LookupStatus ptrSt = ip.ptrLookupStatus();
+                if (ptrSt != null && ptrSt != LookupStatus.NOT_APPLICABLE) {
+                    boolean ptrQueried = ptrSt.isCompletedTelemetry() || ptrSt == LookupStatus.TIMEOUT || ptrSt == LookupStatus.LOOKUP_FAILED;
+                    Long ptrTtl = ptrSt.isCompletedTelemetry()
+                            ? (ip.cacheTtlSeconds() != null ? ip.cacheTtlSeconds() : IpEnrichmentService.CACHE_TTL_MS / 1000L)
+                            : null;
+                    Long ptrFresh = computeFreshnessSeconds(ptrQueried, ptrTtl, IpEnrichmentService.CACHE_TTL_MS, baseIpTs, defaultIsoTimestamp, false);
+                    Map<String, String> ptrMeta = new LinkedHashMap<>();
+                    if (ip.ptrRecord() != null && !ip.ptrRecord().isBlank()) {
+                        ptrMeta.put("ptrRecord", ip.ptrRecord());
+                    }
+                    String ptrRet = (ptrSt == LookupStatus.CLEAN && ip.ptrRecord() != null && !ip.ptrRecord().isBlank())
+                            ? ("PTR=" + ip.ptrRecord())
+                            : ptrSt.name();
+                    list.add(new LookupProvenance(
+                            "DNS_PTR", "IP", ip.ip(), "Current DNS (PTR / Reverse DNS)",
+                            baseIpTs, ptrSt, ThreatIntelVerdict.fromLookupStatus(ptrSt, false),
+                            ptrRet, null, ptrFresh, ptrTtl,
+                            ip.ptrFailureDetail(), ip.cached() && ptrSt.isCompletedTelemetry(), false, ptrMeta
+                    ));
+                }
+
+                LookupStatus geoSt = ip.geoLookupStatus();
+                if (geoSt != null && geoSt != LookupStatus.NOT_APPLICABLE) {
+                    boolean geoQueried = geoSt.isCompletedTelemetry()
+                            || geoSt == LookupStatus.TIMEOUT
+                            || geoSt == LookupStatus.LOOKUP_FAILED
+                            || geoSt == LookupStatus.RATE_LIMITED;
+                    Long geoTtl = geoSt.isCompletedTelemetry()
+                            ? (ip.cacheTtlSeconds() != null ? ip.cacheTtlSeconds() : IpEnrichmentService.CACHE_TTL_MS / 1000L)
+                            : null;
+                    Long geoFresh = computeFreshnessSeconds(geoQueried, geoTtl, IpEnrichmentService.CACHE_TTL_MS, baseIpTs, defaultIsoTimestamp, false);
+                    Map<String, String> geoMeta = new LinkedHashMap<>();
+                    if (geoSt == LookupStatus.CLEAN) {
+                        if (ip.country() != null) geoMeta.put("country", ip.country());
+                        if (ip.countryCode() != null) geoMeta.put("countryCode", ip.countryCode());
+                        if (ip.city() != null) geoMeta.put("city", ip.city());
+                        if (ip.asn() != null) geoMeta.put("asn", ip.asn());
+                        if (ip.isp() != null) geoMeta.put("isp", ip.isp());
+                    }
+                    String geoRet = geoSt == LookupStatus.CLEAN
+                            ? (ip.countryCode() + " / " + ip.asn())
+                            : geoSt.name();
+                    list.add(new LookupProvenance(
+                            "GEOIP_LOOKUP", "IP", ip.ip(), "ip-api.com GeoIP (HTTP)",
+                            baseIpTs, geoSt, ThreatIntelVerdict.fromLookupStatus(geoSt, false),
+                            geoRet, null, geoFresh, geoTtl,
+                            ip.geoFailureDetail(), ip.cached() && geoSt.isCompletedTelemetry(), false, geoMeta
+                    ));
+                }
+
                 SpamhausResult sh = ip.spamhaus();
                 if (sh != null) {
-                    Long fresh = computeFreshnessSeconds(sh.checked(), sh.cacheTtlSeconds(), DnsForensicsService.CACHE_TTL_MS);
+                    boolean stale = sh.lookupStatus() == LookupStatus.STALE;
+                    String ts = sh.lookupTimestamp() != null ? sh.lookupTimestamp() : defaultIsoTimestamp;
+                    Long fresh = computeFreshnessSeconds(sh.checked(), sh.cacheTtlSeconds(), DnsForensicsService.CACHE_TTL_MS, ts, defaultIsoTimestamp, stale);
+                    Map<String, String> meta = new LinkedHashMap<>();
+                    meta.put("listed", String.valueOf(sh.listed()));
+                    if (sh.returnCodes() != null && !sh.returnCodes().isEmpty()) {
+                        meta.put("returnCodes", String.join(",", sh.returnCodes()));
+                    }
                     list.add(new LookupProvenance(
-                            "DNSBL_SPAMHAUS", ip.ip(), "Spamhaus ZEN DNSBL",
-                            sh.lookupTimestamp() != null ? sh.lookupTimestamp() : defaultIsoTimestamp,
-                            sh.lookupStatus(), sh.description(), fresh, sh.cacheTtlSeconds(),
-                            sh.lookupStatus().isUnavailableOrFailed() ? sh.description() : null, sh.cached()
+                            "DNSBL_SPAMHAUS", "IP", ip.ip(), "Spamhaus ZEN DNSBL",
+                            ts, sh.lookupStatus(), ThreatIntelVerdict.fromLookupStatus(sh.lookupStatus(), stale),
+                            sh.description(), null, fresh, sh.cacheTtlSeconds(),
+                            sh.lookupStatus().isUnavailableOrFailed() || stale ? sh.description() : null,
+                            sh.cached(), stale, meta
                     ));
                 }
                 VirusTotalResult vt = ip.virusTotal();
                 if (vt != null) {
-                    Long fresh = computeFreshnessSeconds(vt.queried(), vt.cacheTtlSeconds(), VirusTotalService.CACHE_TTL_MS);
+                    boolean stale = vt.lookupStatus() == LookupStatus.STALE;
+                    String ts = vt.lookupTimestamp() != null ? vt.lookupTimestamp() : defaultIsoTimestamp;
+                    Long fresh = computeFreshnessSeconds(vt.queried(), vt.cacheTtlSeconds(), VirusTotalService.CACHE_TTL_MS, ts, defaultIsoTimestamp, stale);
+                    Map<String, String> meta = new LinkedHashMap<>();
+                    if (vt.found()) {
+                        meta.put("malicious", String.valueOf(vt.malicious()));
+                        meta.put("suspicious", String.valueOf(vt.suspicious()));
+                        meta.put("harmless", String.valueOf(vt.harmless()));
+                        meta.put("undetected", String.valueOf(vt.undetected()));
+                        meta.put("totalEngines", String.valueOf(vt.totalEngines()));
+                    }
+                    if (vt.reportUrl() != null) meta.put("reportUrl", vt.reportUrl());
+                    String ret = vt.found()
+                            ? ((stale ? "STALE: " : "") + vt.malicious() + "/" + vt.totalEngines() + " malicious")
+                            : vt.lookupStatus().name();
                     list.add(new LookupProvenance(
-                            "TI_VIRUSTOTAL_IP", ip.ip(), "VirusTotal API v3",
-                            vt.lookupTimestamp() != null ? vt.lookupTimestamp() : defaultIsoTimestamp,
-                            vt.lookupStatus(),
-                            vt.found() ? (vt.malicious() + "/" + vt.totalEngines() + " malicious") : vt.lookupStatus().name(),
-                            fresh, vt.cacheTtlSeconds(), vt.error(), vt.cached()
+                            "TI_VIRUSTOTAL_IP", "IP", ip.ip(), "VirusTotal API v3",
+                            ts, vt.lookupStatus(), ThreatIntelVerdict.fromLookupStatus(vt.lookupStatus(), stale),
+                            ret, vt.found() ? vt.malicious() : null,
+                            fresh, vt.cacheTtlSeconds(), vt.error(), vt.cached(), stale, meta
                     ));
                 }
                 AbuseIpDbResult ab = ip.abuseIpDb();
                 if (ab != null) {
-                    Long fresh = computeFreshnessSeconds(ab.queried(), ab.cacheTtlSeconds(), AbuseIpDbService.CACHE_TTL_MS);
+                    boolean stale = ab.lookupStatus() == LookupStatus.STALE;
+                    String ts = ab.lookupTimestamp() != null ? ab.lookupTimestamp() : defaultIsoTimestamp;
+                    Long fresh = computeFreshnessSeconds(ab.queried(), ab.cacheTtlSeconds(), AbuseIpDbService.CACHE_TTL_MS, ts, defaultIsoTimestamp, stale);
+                    boolean hasScore = ab.queried() && (ab.error() == null || stale);
+                    Map<String, String> meta = new LinkedHashMap<>();
+                    if (hasScore) {
+                        meta.put("abuseConfidenceScore", String.valueOf(ab.abuseConfidenceScore()));
+                        meta.put("totalReports", String.valueOf(ab.totalReports()));
+                        meta.put("isTor", String.valueOf(ab.isTor()));
+                        if (ab.usageType() != null) meta.put("usageType", ab.usageType());
+                        if (ab.isp() != null) meta.put("isp", ab.isp());
+                        if (ab.countryCode() != null) meta.put("countryCode", ab.countryCode());
+                    }
+                    if (ab.reportUrl() != null) meta.put("reportUrl", ab.reportUrl());
+                    String ret = hasScore
+                            ? ((stale ? "STALE: " : "") + "abuseConfidence=" + ab.abuseConfidenceScore() + "%")
+                            : ab.lookupStatus().name();
                     list.add(new LookupProvenance(
-                            "TI_ABUSEIPDB_IP", ip.ip(), "AbuseIPDB API v2",
-                            ab.lookupTimestamp() != null ? ab.lookupTimestamp() : defaultIsoTimestamp,
-                            ab.lookupStatus(),
-                            ab.queried() && ab.error() == null ? ("abuseConfidence=" + ab.abuseConfidenceScore() + "%") : ab.lookupStatus().name(),
-                            fresh, ab.cacheTtlSeconds(), ab.error(), ab.cached()
+                            "TI_ABUSEIPDB_IP", "IP", ip.ip(), "AbuseIPDB API v2",
+                            ts, ab.lookupStatus(), ThreatIntelVerdict.fromLookupStatus(ab.lookupStatus(), stale),
+                            ret, hasScore ? ab.abuseConfidenceScore() : null,
+                            fresh, ab.cacheTtlSeconds(), ab.error(), ab.cached(), stale, meta
                     ));
                 }
             }
@@ -802,13 +924,22 @@ public class EmlHeaderParserService {
             for (ExtractedLink l : links) {
                 UrlHausResult uh = l.urlHaus();
                 if (uh == null) continue;
-                Long fresh = computeFreshnessSeconds(uh.queried(), uh.cacheTtlSeconds(), UrlHausService.CACHE_TTL_MS);
+                boolean stale = uh.lookupStatus() == LookupStatus.STALE;
+                String ts = uh.lookupTimestamp() != null ? uh.lookupTimestamp() : defaultIsoTimestamp;
+                Long fresh = computeFreshnessSeconds(uh.queried(), uh.cacheTtlSeconds(), UrlHausService.CACHE_TTL_MS, ts, defaultIsoTimestamp, stale);
+                Map<String, String> meta = new LinkedHashMap<>();
+                meta.put("listed", String.valueOf(uh.listed()));
+                if (uh.status() != null) meta.put("queryStatus", uh.status());
+                if (uh.threat() != null) meta.put("threat", uh.threat());
+                if (uh.tags() != null && !uh.tags().isEmpty()) meta.put("tags", String.join(",", uh.tags()));
+                if (uh.referenceUrl() != null) meta.put("referenceUrl", uh.referenceUrl());
+                String ret = uh.listed()
+                        ? ((stale ? "STALE: " : "") + "LISTED (" + uh.threat() + ")")
+                        : uh.lookupStatus().name();
                 list.add(new LookupProvenance(
-                        "TI_URLHAUS_URL", l.defangedUrl(), "abuse.ch URLhaus v1",
-                        uh.lookupTimestamp() != null ? uh.lookupTimestamp() : defaultIsoTimestamp,
-                        uh.lookupStatus(),
-                        uh.listed() ? ("LISTED (" + uh.threat() + ")") : uh.lookupStatus().name(),
-                        fresh, uh.cacheTtlSeconds(), uh.error(), uh.cached()
+                        "TI_URLHAUS_URL", "URL", l.defangedUrl(), "abuse.ch URLhaus v1",
+                        ts, uh.lookupStatus(), ThreatIntelVerdict.fromLookupStatus(uh.lookupStatus(), stale),
+                        ret, null, fresh, uh.cacheTtlSeconds(), uh.error(), uh.cached(), stale, meta
                 ));
             }
         }
@@ -817,24 +948,46 @@ public class EmlHeaderParserService {
             for (AttachmentInfo att : attachments) {
                 VirusTotalResult vt = att.virusTotal();
                 if (vt != null) {
-                    Long fresh = computeFreshnessSeconds(vt.queried(), vt.cacheTtlSeconds(), VirusTotalService.CACHE_TTL_MS);
+                    boolean stale = vt.lookupStatus() == LookupStatus.STALE;
+                    String ts = vt.lookupTimestamp() != null ? vt.lookupTimestamp() : defaultIsoTimestamp;
+                    Long fresh = computeFreshnessSeconds(vt.queried(), vt.cacheTtlSeconds(), VirusTotalService.CACHE_TTL_MS, ts, defaultIsoTimestamp, stale);
+                    Map<String, String> meta = new LinkedHashMap<>();
+                    if (att.filename() != null) meta.put("filename", att.filename());
+                    if (vt.found()) {
+                        meta.put("malicious", String.valueOf(vt.malicious()));
+                        meta.put("suspicious", String.valueOf(vt.suspicious()));
+                        meta.put("harmless", String.valueOf(vt.harmless()));
+                        meta.put("totalEngines", String.valueOf(vt.totalEngines()));
+                    }
+                    if (vt.reportUrl() != null) meta.put("reportUrl", vt.reportUrl());
+                    String ret = vt.found()
+                            ? ((stale ? "STALE: " : "") + vt.malicious() + "/" + vt.totalEngines() + " malicious")
+                            : vt.lookupStatus().name();
                     list.add(new LookupProvenance(
-                            "TI_VIRUSTOTAL_HASH", att.sha256(), "VirusTotal API v3",
-                            vt.lookupTimestamp() != null ? vt.lookupTimestamp() : defaultIsoTimestamp,
-                            vt.lookupStatus(),
-                            vt.found() ? (vt.malicious() + "/" + vt.totalEngines() + " malicious") : vt.lookupStatus().name(),
-                            fresh, vt.cacheTtlSeconds(), vt.error(), vt.cached()
+                            "TI_VIRUSTOTAL_HASH", "FILE_HASH", att.sha256(), "VirusTotal API v3",
+                            ts, vt.lookupStatus(), ThreatIntelVerdict.fromLookupStatus(vt.lookupStatus(), stale),
+                            ret, vt.found() ? vt.malicious() : null,
+                            fresh, vt.cacheTtlSeconds(), vt.error(), vt.cached(), stale, meta
                     ));
                 }
                 UrlHausResult uh = att.urlHaus();
                 if (uh != null) {
-                    Long fresh = computeFreshnessSeconds(uh.queried(), uh.cacheTtlSeconds(), UrlHausService.CACHE_TTL_MS);
+                    boolean stale = uh.lookupStatus() == LookupStatus.STALE;
+                    String ts = uh.lookupTimestamp() != null ? uh.lookupTimestamp() : defaultIsoTimestamp;
+                    Long fresh = computeFreshnessSeconds(uh.queried(), uh.cacheTtlSeconds(), UrlHausService.CACHE_TTL_MS, ts, defaultIsoTimestamp, stale);
+                    Map<String, String> meta = new LinkedHashMap<>();
+                    if (att.filename() != null) meta.put("filename", att.filename());
+                    meta.put("listed", String.valueOf(uh.listed()));
+                    if (uh.status() != null) meta.put("queryStatus", uh.status());
+                    if (uh.threat() != null) meta.put("threat", uh.threat());
+                    if (uh.tags() != null && !uh.tags().isEmpty()) meta.put("tags", String.join(",", uh.tags()));
+                    String ret = uh.listed()
+                            ? ((stale ? "STALE: " : "") + "LISTED (" + uh.threat() + ")")
+                            : uh.lookupStatus().name();
                     list.add(new LookupProvenance(
-                            "TI_URLHAUS_HASH", att.sha256(), "abuse.ch URLhaus v1",
-                            uh.lookupTimestamp() != null ? uh.lookupTimestamp() : defaultIsoTimestamp,
-                            uh.lookupStatus(),
-                            uh.listed() ? ("LISTED (" + uh.threat() + ")") : uh.lookupStatus().name(),
-                            fresh, uh.cacheTtlSeconds(), uh.error(), uh.cached()
+                            "TI_URLHAUS_HASH", "FILE_HASH", att.sha256(), "abuse.ch URLhaus v1",
+                            ts, uh.lookupStatus(), ThreatIntelVerdict.fromLookupStatus(uh.lookupStatus(), stale),
+                            ret, null, fresh, uh.cacheTtlSeconds(), uh.error(), uh.cached(), stale, meta
                     ));
                 }
             }
@@ -843,9 +996,166 @@ public class EmlHeaderParserService {
         return list;
     }
 
-    private static Long computeFreshnessSeconds(boolean queried, Long remainingTtlSeconds, long maxWindowMs) {
+    public static List<ProviderDisagreement> detectProviderDisagreements(
+            Map<String, IpEnrichment> enrichedIps,
+            List<AttachmentInfo> attachments
+    ) {
+        List<ProviderDisagreement> disagreements = new ArrayList<>();
+
+        if (enrichedIps != null) {
+            for (IpEnrichment ip : enrichedIps.values()) {
+                if (ip == null || ip.internal() || ip.ip() == null) continue;
+                List<String> adverse = new ArrayList<>();
+                List<String> clean = new ArrayList<>();
+                List<String> unverified = new ArrayList<>();
+                boolean hasMalicious = false;
+
+                SpamhausResult sh = ip.spamhaus();
+                if (sh != null) {
+                    ThreatIntelVerdict v = ThreatIntelVerdict.fromLookupStatus(sh.lookupStatus(), sh.lookupStatus() == LookupStatus.STALE);
+                    String summary = "Spamhaus ZEN DNSBL: " + v.name()
+                            + (sh.description() != null && !sh.description().isBlank() ? " (" + sh.description() + ")" : "");
+                    if (v.isAdverse()) {
+                        adverse.add(summary);
+                        if (v == ThreatIntelVerdict.MALICIOUS) hasMalicious = true;
+                    } else if (v.isClean()) {
+                        clean.add(summary);
+                    } else {
+                        unverified.add(summary);
+                    }
+                }
+
+                VirusTotalResult vt = ip.virusTotal();
+                if (vt != null) {
+                    ThreatIntelVerdict v = ThreatIntelVerdict.fromLookupStatus(vt.lookupStatus(), vt.lookupStatus() == LookupStatus.STALE);
+                    String detail = vt.found()
+                            ? (vt.malicious() + "/" + vt.totalEngines() + " malicious, " + vt.suspicious() + " suspicious")
+                            : vt.lookupStatus().name();
+                    String summary = "VirusTotal API v3: " + v.name() + " (" + detail + ")";
+                    if (v.isAdverse()) {
+                        adverse.add(summary);
+                        if (v == ThreatIntelVerdict.MALICIOUS) hasMalicious = true;
+                    } else if (v.isClean()) {
+                        clean.add(summary);
+                    } else {
+                        unverified.add(summary);
+                    }
+                }
+
+                AbuseIpDbResult ab = ip.abuseIpDb();
+                if (ab != null) {
+                    ThreatIntelVerdict v = ThreatIntelVerdict.fromLookupStatus(ab.lookupStatus(), ab.lookupStatus() == LookupStatus.STALE);
+                    String detail = (ab.queried() && ab.error() == null)
+                            ? ("abuseConfidence=" + ab.abuseConfidenceScore() + "%, reports=" + ab.totalReports())
+                            : ab.lookupStatus().name();
+                    String summary = "AbuseIPDB API v2: " + v.name() + " (" + detail + ")";
+                    if (v.isAdverse()) {
+                        adverse.add(summary);
+                        if (v == ThreatIntelVerdict.MALICIOUS) hasMalicious = true;
+                    } else if (v.isClean()) {
+                        clean.add(summary);
+                    } else {
+                        unverified.add(summary);
+                    }
+                }
+
+                if (!adverse.isEmpty() && !clean.isEmpty()) {
+                    disagreements.add(new ProviderDisagreement(
+                            "IP",
+                            ip.ip(),
+                            hasMalicious ? "MALICIOUS_VS_CLEAN" : "SUSPICIOUS_VS_CLEAN",
+                            adverse,
+                            clean,
+                            unverified,
+                            "Threat-intelligence providers returned conflicting classifications for relay IP "
+                                    + ip.ip() + ". Individual provider verdicts are preserved without score averaging; "
+                                    + "corroborate against hop position and authentication alignment."
+                    ));
+                }
+            }
+        }
+
+        if (attachments != null) {
+            Set<String> seenHashes = new LinkedHashSet<>();
+            for (AttachmentInfo att : attachments) {
+                if (att == null || att.sha256() == null || !seenHashes.add(att.sha256())) continue;
+                List<String> adverse = new ArrayList<>();
+                List<String> clean = new ArrayList<>();
+                List<String> unverified = new ArrayList<>();
+                boolean hasMalicious = false;
+
+                VirusTotalResult vt = att.virusTotal();
+                if (vt != null) {
+                    ThreatIntelVerdict v = ThreatIntelVerdict.fromLookupStatus(vt.lookupStatus(), vt.lookupStatus() == LookupStatus.STALE);
+                    String detail = vt.found()
+                            ? (vt.malicious() + "/" + vt.totalEngines() + " malicious")
+                            : vt.lookupStatus().name();
+                    String summary = "VirusTotal API v3: " + v.name() + " (" + detail + ")";
+                    if (v.isAdverse()) {
+                        adverse.add(summary);
+                        if (v == ThreatIntelVerdict.MALICIOUS) hasMalicious = true;
+                    } else if (v.isClean()) {
+                        clean.add(summary);
+                    } else {
+                        unverified.add(summary);
+                    }
+                }
+
+                UrlHausResult uh = att.urlHaus();
+                if (uh != null) {
+                    ThreatIntelVerdict v = ThreatIntelVerdict.fromLookupStatus(uh.lookupStatus(), uh.lookupStatus() == LookupStatus.STALE);
+                    String detail = uh.listed() ? ("LISTED: " + uh.threat()) : uh.lookupStatus().name();
+                    String summary = "abuse.ch URLhaus v1: " + v.name() + " (" + detail + ")";
+                    if (v.isAdverse()) {
+                        adverse.add(summary);
+                        if (v == ThreatIntelVerdict.MALICIOUS) hasMalicious = true;
+                    } else if (v.isClean()) {
+                        clean.add(summary);
+                    } else {
+                        unverified.add(summary);
+                    }
+                }
+
+                if (!adverse.isEmpty() && !clean.isEmpty()) {
+                    disagreements.add(new ProviderDisagreement(
+                            "FILE_HASH",
+                            att.sha256(),
+                            hasMalicious ? "MALICIOUS_VS_CLEAN" : "SUSPICIOUS_VS_CLEAN",
+                            adverse,
+                            clean,
+                            unverified,
+                            "Threat-intelligence providers returned conflicting classifications for attachment SHA-256 "
+                                    + att.sha256() + " (" + att.filename() + "). Individual verdicts are preserved without score averaging."
+                    ));
+                }
+            }
+        }
+
+        return disagreements;
+    }
+
+    private static Long computeFreshnessSeconds(
+            boolean queried,
+            Long remainingTtlSeconds,
+            long maxWindowMs,
+            String lookupTimestamp,
+            String referenceIsoTimestamp,
+            boolean stale
+    ) {
         if (!queried) {
             return null;
+        }
+        if (stale) {
+            try {
+                if (lookupTimestamp != null && referenceIsoTimestamp != null) {
+                    long elapsed = Duration.between(Instant.parse(lookupTimestamp), Instant.parse(referenceIsoTimestamp)).getSeconds();
+                    if (elapsed > 0) {
+                        return Long.valueOf(elapsed);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            return Long.valueOf(maxWindowMs / 1000L);
         }
         if (remainingTtlSeconds == null) {
             return Long.valueOf(0L);

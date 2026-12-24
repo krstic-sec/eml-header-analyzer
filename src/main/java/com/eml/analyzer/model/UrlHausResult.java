@@ -42,6 +42,14 @@ public record UrlHausResult(
         );
     }
 
+    public UrlHausResult asStaleFallback(long ageSeconds, String outageReason) {
+        return new UrlHausResult(
+                queried, listed, LookupStatus.STALE, queryType, "STALE_" + status, threat, tags, referenceUrl,
+                "Stale cached result (age " + ageSeconds + "s, prior=" + lookupStatus + ") retained during provider outage: " + outageReason,
+                lookupTimestamp, true, 0L
+        );
+    }
+
     public static UrlHausResult skipped(String queryType, LookupStatus status, String reason) {
         return new UrlHausResult(false, false, status, queryType, status.name(), null, List.of(), null, reason);
     }

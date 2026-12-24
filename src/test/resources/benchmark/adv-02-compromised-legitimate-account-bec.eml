@@ -1,0 +1,17 @@
+Return-Path: <cfo@trusted-corp.example>
+Received: from mta01.trusted-corp.example ([93.184.216.10]) by mx01.recipient-org.example with ESMTPS id A202; Fri, 19 Dec 2026 14:15:00 +0000
+Authentication-Results: mx01.recipient-org.example; spf=pass smtp.mailfrom=cfo@trusted-corp.example; dkim=pass header.d=trusted-corp.example; dmarc=pass header.from=trusted-corp.example
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=trusted-corp.example; s=bench2026; h=from:to:subject:date:message-id; bh=5ccfWHGSsjGwMfQF+XgYgX87O0APpsFCL3qQRFtZWJ0=; b=QqFrdCEh7R1bOYHstpPj/EGdUFvJmTmwenhjVyQG+TTlDsWbXCaATwyACGrfEUg22i33T7GLl4U6v6EijxuPqNaL+eFC/aTrNN0utcW7g5Zt5APnlQIx9uF/Hh+HvUuf6VE0WWBV+u3/in9Vm1suE+UYosDOghAIwXeyu9i8b34OjDXK8epeZd6RkGgNL+o+Ch7ok4KXexN6fjzIaEzK2RYP9mhKQJiM/9HI53UxxqmDmcnNZCzvJtqZusazi/Q9ZfPj/vTgCg6EyxzgSU0CqgRduYgwWYr1nrvBkgj+5XNTTLGvd7bUnwV2UBHhzezQrkDNy+4tNNnmkXFwY3iLWg==
+From: "Elena Petrova (CFO)" <cfo@trusted-corp.example>
+To: controller@recipient-org.example
+Subject: Quick question on Q4 vendor agreement
+Date: Fri, 19 Dec 2026 14:14:55 +0000
+Message-ID: <20261219141455.902@trusted-corp.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="UTF-8"
+
+Hi,
+
+Are you at your desk right now? Let me know as soon as you have two minutes to handle a confidential vendor matter.
+
+Elena

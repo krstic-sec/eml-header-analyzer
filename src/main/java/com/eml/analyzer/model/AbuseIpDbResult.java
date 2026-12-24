@@ -49,6 +49,15 @@ public record AbuseIpDbResult(
         );
     }
 
+    public AbuseIpDbResult asStaleFallback(long ageSeconds, String outageReason) {
+        return new AbuseIpDbResult(
+                enabled, queried, LookupStatus.STALE, ip, abuseConfidenceScore, totalReports,
+                usageType, isp, countryCode, isTor, reportUrl,
+                "Stale cached result (age " + ageSeconds + "s, prior=" + lookupStatus + ") retained during provider outage: " + outageReason,
+                lookupTimestamp, true, 0L
+        );
+    }
+
     public static AbuseIpDbResult disabled(String ip) {
         return new AbuseIpDbResult(false, false, LookupStatus.DISABLED, ip,
                 0, 0, null, null, null, false, null, "ABUSEIPDB_API_KEY not configured");

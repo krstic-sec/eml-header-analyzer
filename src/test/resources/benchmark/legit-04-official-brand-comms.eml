@@ -1,0 +1,13 @@
+Return-Path: <service@paypal.com>
+Received: from mx-out.paypal.com ([93.184.216.40]) by mx01.recipient-org.example with ESMTPS id B104; Fri, 19 Dec 2026 10:00:00 +0000
+Authentication-Results: mx01.recipient-org.example; spf=pass smtp.mailfrom=service@paypal.com; dkim=pass header.d=paypal.com; dmarc=pass header.from=paypal.com
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=paypal.com; s=bench2026; h=from:to:subject:date:message-id; bh=prHIJPRSNjoJL39EyLPiG3r3GFGHNk7PMb8tu710S9Y=; b=X8cGszgFIrDqZHKyQsSe86DgfOd/ncfeAV+lfJLD9b916eONvrwLO/1W0PE4TbiA+u1bXJGOOFsFzm/Oj3e6bndl90dZs12Oqy2z5VEgKgp7UMaAFpSU8m3AGMptEiLSR9P5Nu2vZVtxAvbQm85pzTwQUODoJVyt0u0vqsfxapoTgYRitxZKVZUPk57LNuUPKXJVTTplepNvtGzDXKxzM6ed/CrVY+n15QJV7LvC8rJ82J1t9pUxdi9POetOSFza6TL/rawuiz5jA3PqW34mD8791idBzCNLGXtF/4UkQYdCVmEmGdEZ+cj76uDadiTp+6q5H4Jtb7nk7oNuhQ2BIg==
+From: "PayPal" <service@paypal.com>
+To: finance@recipient-org.example
+Subject: Monthly Merchant Statement Ready for Viewing
+Date: Fri, 19 Dec 2026 09:59:50 +0000
+Message-ID: <20261219095950.401@paypal.com>
+MIME-Version: 1.0
+Content-Type: text/html; charset="UTF-8"
+
+<html><body><p>Your monthly merchant summary is available in your dashboard.</p><p><a href="https://www.paypal.com/reports/statements">https://www.paypal.com/reports/statements</a></p></body></html>

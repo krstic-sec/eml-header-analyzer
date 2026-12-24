@@ -26,7 +26,9 @@
         lastAuditVerifyResult: null,
         activeExportContent: "",
         activeExportIndex: -1,
-        csrfToken: null
+        csrfToken: null,
+        remoteMode: false,
+        remoteBearerToken: null
     };
 
     const $ = (id) => document.getElementById(id);
@@ -47,6 +49,7 @@
         topConfBadge: $("topConfBadge"),
         topHopCount: $("topHopCount"),
         topProcTime: $("topProcTime"),
+        remoteAuthBtn: $("remoteAuthBtn"),
         jumpEvidenceBtn: $("jumpEvidenceBtn"),
         jumpCasesBtn: $("jumpCasesBtn"),
         jumpExportBtn: $("jumpExportBtn"),
@@ -86,11 +89,23 @@
         riskBigNum: $("riskBigNum"),
         riskScaleText: $("riskScaleText"),
         riskBarFill: $("riskBarFill"),
+        riskMetricDef: $("riskMetricDef"),
+        confBigNum: $("confBigNum"),
+        confScaleText: $("confScaleText"),
+        confBarFill: $("confBarFill"),
+        confMetricDef: $("confMetricDef"),
+        covBigNum: $("covBigNum"),
+        covScaleText: $("covScaleText"),
+        covBarFill: $("covBarFill"),
+        covMetricDef: $("covMetricDef"),
         confidenceLine: $("confidenceLine"),
         verdictBadgesRow: $("verdictBadgesRow"),
         socVerdictText: $("socVerdictText"),
         confidenceRationaleText: $("confidenceRationaleText"),
+        primaryDriversList: $("primaryDriversList"),
+        improvementHintsList: $("improvementHintsList"),
         mitreContainer: $("mitreContainer"),
+        categoryTotalMeta: $("categoryTotalMeta"),
         categoryBarsContainer: $("categoryBarsContainer"),
         correlationsContainer: $("correlationsContainer"),
         correlationCountMeta: $("correlationCountMeta"),
@@ -100,6 +115,11 @@
         breakdownCountMeta: $("breakdownCountMeta"),
         envelopeTimestamp: $("envelopeTimestamp"),
         envelopeTableBody: $("envelopeTableBody"),
+        coverageMatrixMeta: $("coverageMatrixMeta"),
+        coverageMatrixBody: $("coverageMatrixBody"),
+        tiProvenanceMeta: $("tiProvenanceMeta"),
+        intelDisagreementsContainer: $("intelDisagreementsContainer"),
+        tiProvenanceBody: $("tiProvenanceBody"),
 
         routingChainMeta: $("routingChainMeta"),
         hopChainContainer: $("hopChainContainer"),
@@ -185,6 +205,16 @@
         abuseStatusBadge: $("abuseStatusBadge"),
         abuseApiKeyInput: $("abuseApiKeyInput"),
         clearAbuseKeyBtn: $("clearAbuseKeyBtn"),
+        settingsNoteLine: $("settingsNoteLine"),
+
+        remoteAuthModal: $("remoteAuthModal"),
+        closeRemoteAuthTopBtn: $("closeRemoteAuthTopBtn"),
+        remoteAuthStatusBadge: $("remoteAuthStatusBadge"),
+        remoteBearerInput: $("remoteBearerInput"),
+        remoteAuthError: $("remoteAuthError"),
+        clearRemoteTokenBtn: $("clearRemoteTokenBtn"),
+        cancelRemoteAuthBtn: $("cancelRemoteAuthBtn"),
+        submitRemoteAuthBtn: $("submitRemoteAuthBtn"),
 
         shutdownModal: $("shutdownModal"),
         cancelShutdownBtn: $("cancelShutdownBtn"),
@@ -199,7 +229,124 @@
         return match ? decodeURIComponent(match[1]) : null;
     }
 
+    function syncRemoteAuthUi() {
+        if (!dom.remoteAuthBtn) return;
+        const hasToken = Boolean(state.remoteBearerToken);
+        dom.remoteAuthBtn.hidden = !state.remoteMode;
+        if (state.remoteMode) {
+            dom.remoteAuthBtn.textContent = hasToken ? "AUTH: ACTIVE" : "AUTH: LOCKED";
+            dom.remoteAuthBtn.className = hasToken ? "btn" : "btn btn-danger";
+            if (dom.exitAppBtn) dom.exitAppBtn.hidden = true;
+        }
+        if (dom.remoteAuthStatusBadge) {
+            dom.remoteAuthStatusBadge.textContent = hasToken
+                ? "AUTHENTICATED (IN-MEMORY)"
+                : "LOCKED (TOKEN REQUIRED)";
+            dom.remoteAuthStatusBadge.className = "badge " + (hasToken ? "st-ok" : "st-bad");
+        }
+        if (dom.clearRemoteTokenBtn) {
+            dom.clearRemoteTokenBtn.disabled = !hasToken;
+        }
+    }
+
+    function openRemoteAuthModal(errorMessage) {
+        if (!dom.remoteAuthModal) return;
+        syncRemoteAuthUi();
+        if (dom.remoteBearerInput) dom.remoteBearerInput.value = "";
+        if (dom.remoteAuthError) {
+            if (errorMessage) {
+                dom.remoteAuthError.textContent = errorMessage;
+                dom.remoteAuthError.hidden = false;
+            } else {
+                dom.remoteAuthError.textContent = "";
+                dom.remoteAuthError.hidden = true;
+            }
+        }
+        dom.remoteAuthModal.hidden = false;
+        if (dom.remoteBearerInput) {
+            setTimeout(() => dom.remoteBearerInput.focus(), 0);
+        }
+    }
+
+    function closeRemoteAuthModal() {
+        if (!dom.remoteAuthModal) return;
+        if (dom.remoteBearerInput) dom.remoteBearerInput.value = "";
+        if (dom.remoteAuthError) {
+            dom.remoteAuthError.textContent = "";
+            dom.remoteAuthError.hidden = true;
+        }
+        dom.remoteAuthModal.hidden = true;
+    }
+
+    function handleRemoteAuthRequired(reason) {
+        const hadToken = Boolean(state.remoteBearerToken);
+        state.remoteBearerToken = null;
+        state.remoteMode = true;
+        syncRemoteAuthUi();
+        openRemoteAuthModal(reason || (hadToken
+            ? "Bearer token rejected by server (401 Unauthorized). Enter a valid EML_REMOTE_API_TOKEN."
+            : ""));
+    }
+
+    async function submitRemoteBearerToken() {
+        const candidate = (dom.remoteBearerInput ? dom.remoteBearerInput.value : "").trim();
+        if (!candidate) {
+            if (dom.remoteAuthError) {
+                dom.remoteAuthError.textContent = "Enter the server EML_REMOTE_API_TOKEN to authenticate.";
+                dom.remoteAuthError.hidden = false;
+            }
+            return;
+        }
+        if (dom.submitRemoteAuthBtn) {
+            dom.submitRemoteAuthBtn.disabled = true;
+            dom.submitRemoteAuthBtn.textContent = "VERIFYING...";
+        }
+        try {
+            const probeHeaders = new Headers({ "Authorization": "Bearer " + candidate });
+            const res = await fetch("/api/cases", { credentials: "same-origin", headers: probeHeaders });
+            if (res.status === 401 || !res.ok) {
+                state.remoteBearerToken = null;
+                syncRemoteAuthUi();
+                const errPayload = await res.json().catch(() => ({}));
+                if (dom.remoteAuthError) {
+                    dom.remoteAuthError.textContent = errPayload.error
+                        || ("Authentication failed (HTTP " + res.status + "). Verify EML_REMOTE_API_TOKEN.");
+                    dom.remoteAuthError.hidden = false;
+                }
+                return;
+            }
+            // Keep token strictly inside volatile JS closure state (never localStorage/sessionStorage/cookies)
+            state.remoteBearerToken = candidate;
+            state.remoteMode = true;
+            if (dom.remoteBearerInput) dom.remoteBearerInput.value = "";
+            syncRemoteAuthUi();
+            closeRemoteAuthModal();
+            hideError();
+            showToast("AUTHENTICATED (IN-MEMORY SESSION)");
+            await Promise.all([loadCases(), loadEvidenceList()]);
+            apiFetch("/api/settings").then((r) => r.ok ? r.json() : null).then(renderSettingsStatus).catch(() => {});
+        } catch (err) {
+            if (dom.remoteAuthError) {
+                dom.remoteAuthError.textContent = "Network error verifying Bearer token: " + err.message;
+                dom.remoteAuthError.hidden = false;
+            }
+        } finally {
+            if (dom.submitRemoteAuthBtn) {
+                dom.submitRemoteAuthBtn.disabled = false;
+                dom.submitRemoteAuthBtn.textContent = "AUTHENTICATE";
+            }
+        }
+    }
+
+    function clearRemoteBearerToken() {
+        state.remoteBearerToken = null;
+        if (dom.remoteBearerInput) dom.remoteBearerInput.value = "";
+        syncRemoteAuthUi();
+        showToast("BEARER TOKEN CLEARED FROM MEMORY");
+    }
+
     async function ensureCsrfToken(forceRefresh) {
+        if (state.remoteBearerToken) return null;
         if (!forceRefresh && state.csrfToken) return state.csrfToken;
         if (!forceRefresh) {
             const fromCookie = readCsrfCookie();
@@ -209,6 +356,10 @@
             }
         }
         const res = await fetch("/api/security/csrf", { credentials: "same-origin" });
+        if (res.status === 401) {
+            handleRemoteAuthRequired("");
+            return null;
+        }
         if (res.ok) {
             const payload = await res.json();
             if (payload && payload.csrfToken) {
@@ -223,12 +374,20 @@
         const method = String(options.method || "GET").toUpperCase();
         const needsCsrf = method === "POST" || method === "PUT" || method === "DELETE" || method === "PATCH";
         const headers = new Headers(options.headers || {});
-        if (needsCsrf) {
+        if (state.remoteBearerToken) {
+            headers.set("Authorization", "Bearer " + state.remoteBearerToken);
+        } else if (needsCsrf) {
             const token = await ensureCsrfToken(false);
             if (token) headers.set("X-CSRF-Token", token);
         }
         let res = await fetch(url, { ...options, credentials: "same-origin", headers });
-        if (needsCsrf && res.status === 403) {
+        if (res.status === 401) {
+            if (!options.suppressAuthPrompt) {
+                handleRemoteAuthRequired("");
+            }
+            return res;
+        }
+        if (needsCsrf && res.status === 403 && !state.remoteBearerToken) {
             const prevToken = state.csrfToken;
             const refreshed = await ensureCsrfToken(true).catch(() => null);
             if (refreshed && refreshed !== prevToken) {
@@ -261,15 +420,15 @@
 
     function statusClass(st) {
         const s = String(st || "").toUpperCase();
-        if (["PASS", "CLEAN", "VALID", "VERIFIED", "CRYPTO_VERIFIED", "KEY_PRESENT", "POLICY_REJECT", "POLICY_QUARANTINE",
+        if (["PASS", "CLEAN", "VALID", "VERIFIED", "COMPLETED", "CRYPTO_VERIFIED", "KEY_PRESENT", "POLICY_REJECT", "POLICY_QUARANTINE",
              "INTEGRITY_VERIFIED", "AUDIT_CHAIN_VALID", "ANALYZED", "EVIDENCE_ACQUIRED", "HASH_CALCULATED",
              "ANALYSIS_COMPLETED", "REPORT_GENERATED", "REPORT_EXPORTED"].includes(s)) return "st-ok";
-        if (["FAIL", "MALICIOUS", "INVALID", "SIGNATURE_FAILED", "SIGNATURE_INVALID", "BODY_HASH_MISMATCH",
+        if (["FAIL", "FAILED", "ERROR", "MALICIOUS", "MALICIOUS_VS_CLEAN", "INVALID", "SIGNATURE_FAILED", "SIGNATURE_INVALID", "BODY_HASH_MISMATCH",
              "MALFORMED_SIGNATURE", "KEY_REVOKED", "INVALID_PUBLIC_KEY", "INVALID_POLICY", "INVALID_CHAIN",
              "INCOMPLETE_CHAIN", "CRYPTO_FAIL", "STRUCTURAL_FAILURE", "PERMERROR",
              "INTEGRITY_MISMATCH", "EVIDENCE_MISSING", "VERIFICATION_ERROR", "AUDIT_CHAIN_INVALID",
              "ANALYSIS_FAILED", "INTEGRITY_VERIFICATION_FAILED", "AUDIT_CHAIN_VERIFICATION_FAILED"].includes(s)) return "st-bad";
-        if (["WARN", "SUSPICIOUS", "SOFTFAIL", "NEUTRAL", "TEMPERROR", "TIMEOUT", "LOOKUP_FAILED", "RATE_LIMITED", "KEY_NOT_FOUND",
+        if (["WARN", "SUSPICIOUS", "SUSPICIOUS_VS_CLEAN", "STALE", "SKIPPED", "SOFTFAIL", "NEUTRAL", "TEMPERROR", "TIMEOUT", "LOOKUP_FAILED", "RATE_LIMITED", "KEY_NOT_FOUND",
              "VERIFICATION_INCOMPLETE", "UNSUPPORTED_ALGORITHM", "REPORTED_PASS_UNVERIFIED", "PARSED_ONLY_UNVERIFIED",
              "POLICY_NONE", "NOT_PUBLISHED", "NO_POLICY", "INDETERMINATE", "INCOMPLETE", "POLICY_ONLY",
              "UNAVAILABLE", "NOT_EVALUATED", "AUDIT_CHAIN_UNAVAILABLE", "ARCHIVED", "ANALYZING",
@@ -283,6 +442,19 @@
         if (score >= 50) return "var(--high)";
         if (score >= 25) return "var(--med)";
         return "var(--low)";
+    }
+
+    function confidenceColor(score) {
+        if (score >= 75) return "var(--low)";
+        if (score >= 50) return "var(--med)";
+        return "var(--high)";
+    }
+
+    function coverageColor(score) {
+        if (score >= 85) return "var(--low)";
+        if (score >= 65) return "var(--accent)";
+        if (score >= 40) return "var(--med)";
+        return "var(--text-2)";
     }
 
     function safeHttpsLink(url, className, label) {
@@ -880,16 +1052,38 @@
             + " · VT:" + (r.vtEnabled ? "ON" : "OFF")
             + " · ABUSEIPDB:" + (r.abuseIpDbEnabled ? "ON" : "OFF");
 
-        dom.riskBigNum.textContent = String(r.riskScore ?? 0);
-        dom.riskBigNum.style.color = riskColor(r.riskScore ?? 0);
-        dom.riskScaleText.textContent = (r.riskScore ?? 0) + " / 100 · " + (r.riskLevel || "LOW");
-        dom.riskBarFill.style.width = Math.min(100, Math.max(0, r.riskScore ?? 0)) + "%";
-        dom.riskBarFill.style.background = riskColor(r.riskScore ?? 0);
-        dom.confidenceLine.textContent = "CONF: " + (ra.confidence || "--") + " (" + (ra.confidenceScore ?? 0) + "%)"
-            + (ra.coverage ? (" · COV: " + ra.coverage + " (" + (ra.coverageScore ?? 0) + "%)") : "");
+        const riskVal = Math.min(100, Math.max(0, Number(r.riskScore ?? 0)));
+        const confVal = Math.min(100, Math.max(0, Number(ra.confidenceScore ?? 0)));
+        const covVal = Math.min(100, Math.max(0, Number(ra.coverageScore ?? 0)));
+        const defs = ra.metricDefinitions || {};
+
+        dom.riskBigNum.textContent = String(riskVal);
+        dom.riskBigNum.style.color = riskColor(riskVal);
+        dom.riskScaleText.textContent = riskVal + " / 100 · " + (r.riskLevel || "LOW");
+        dom.riskBarFill.style.width = riskVal + "%";
+        dom.riskBarFill.style.background = riskColor(riskVal);
+        if (dom.riskMetricDef) dom.riskMetricDef.textContent = defs.RISK || "Severity & combination of observed suspicious indicators (0-100).";
+
+        if (dom.confBigNum) {
+            dom.confBigNum.textContent = confVal + "%";
+            dom.confBigNum.style.color = confidenceColor(confVal);
+            dom.confScaleText.textContent = (ra.confidence || "LOW") + " · " + confVal + "%";
+            dom.confBarFill.style.width = confVal + "%";
+            dom.confBarFill.style.background = confidenceColor(confVal);
+            dom.confMetricDef.textContent = defs.CONFIDENCE || "Strength, specificity & independent verification of evidence.";
+        }
+        if (dom.covBigNum) {
+            dom.covBigNum.textContent = covVal + "%";
+            dom.covBigNum.style.color = coverageColor(covVal);
+            dom.covScaleText.textContent = (ra.coverage || "PARTIAL") + " · " + (ra.completedChecks ?? 0) + "/" + (ra.totalIntendedChecks ?? 0) + " AREAS";
+            dom.covBarFill.style.width = covVal + "%";
+            dom.covBarFill.style.background = coverageColor(covVal);
+            dom.covMetricDef.textContent = defs.COVERAGE || "Applicable forensic checks completed (non-applicable excluded).";
+        }
+        dom.confidenceLine.textContent = "VERDICT THRESHOLDS: LOW 0-24 · MEDIUM 25-49 · HIGH 50-74 · CRITICAL 75-100";
 
         clearNode(dom.verdictBadgesRow);
-        dom.verdictBadgesRow.appendChild(el("span", "badge " + sevClass(ra.automatedVerdict), "AUTO VERDICT: " + (ra.automatedVerdict || "N/A")));
+        dom.verdictBadgesRow.appendChild(el("span", "badge " + sevClass(ra.automatedVerdict), "FINAL VERDICT: " + (ra.automatedVerdict || "N/A")));
         const auth = r.authenticationResults || {};
         const indAuth = auth.layerSummary?.independentVerification || null;
         if (indAuth) {
@@ -907,12 +1101,30 @@
         if (r.hasDomainMismatch) dom.verdictBadgesRow.appendChild(el("span", "badge sev-HIGH", "DOMAIN MISMATCH"));
         if (r.fakeReplyThread) dom.verdictBadgesRow.appendChild(el("span", "badge sev-HIGH", "FAKE REPLY THREAD"));
         if (r.multipartMismatch) dom.verdictBadgesRow.appendChild(el("span", "badge sev-HIGH", "MULTIPART MISMATCH"));
+        if ((r.intelDisagreements || []).length) {
+            dom.verdictBadgesRow.appendChild(el("span", "badge st-warn", r.intelDisagreements.length + " TI PROVIDER CONFLICT(S)"));
+        }
         if (r.piiRedacted) dom.verdictBadgesRow.appendChild(el("span", "badge st-ok", "PII REDACTED"));
 
         dom.socVerdictText.textContent = ra.executiveSummary || r.socVerdict || "";
         const confNote = ra.confidenceRationale ? ("Confidence basis: " + ra.confidenceRationale) : "";
         const covNote = ra.coverageRationale ? (" | Coverage: " + ra.coverageRationale) : "";
         dom.confidenceRationaleText.textContent = confNote + covNote;
+
+        if (dom.primaryDriversList) {
+            clearNode(dom.primaryDriversList);
+            const drivers = Array.isArray(ra.primaryScoreDrivers) && ra.primaryScoreDrivers.length
+                ? ra.primaryScoreDrivers
+                : ["No suspicious or malicious threat indicators observed (0 risk points)."];
+            drivers.forEach((d) => dom.primaryDriversList.appendChild(el("li", "", d)));
+        }
+        if (dom.improvementHintsList) {
+            clearNode(dom.improvementHintsList);
+            const hints = Array.isArray(ra.assessmentImprovementHints) && ra.assessmentImprovementHints.length
+                ? ra.assessmentImprovementHints
+                : ["All applicable static, protocol, and threat-intelligence checks completed."];
+            hints.forEach((h) => dom.improvementHintsList.appendChild(el("li", "", h)));
+        }
 
         clearNode(dom.mitreContainer);
         (r.mitreTechniques || []).forEach((mt) => {
@@ -923,20 +1135,30 @@
             dom.mitreContainer.appendChild(chip);
         });
 
-        // 6-Category bars
+        // 6-Category bars (Final Applied vs Initial Raw)
         clearNode(dom.categoryBarsContainer);
         const catScores = ra.categoryScores || r.categoryScores || {};
+        const initCatScores = ra.initialCategoryScores || catScores;
+        const corrBonus = Number(ra.correlationBonus || 0);
+        const supCount = Number(ra.suppressedDuplicateCount || 0);
+        if (dom.categoryTotalMeta) {
+            dom.categoryTotalMeta.textContent = "6 CATEGORIES"
+                + (corrBonus > 0 ? (" · CORR +" + corrBonus) : "")
+                + (supCount > 0 ? (" · DEDUP " + supCount) : "");
+        }
         Object.entries(catScores).forEach(([cat, val]) => {
             const row = el("div", "cat-row");
             row.appendChild(el("div", "cat-name", cat.toUpperCase()));
             const track = el("div", "cat-track");
             const fill = el("div", "cat-fill");
             const num = Math.min(100, Math.max(0, Number(val) || 0));
+            const rawNum = Math.min(100, Math.max(0, Number(initCatScores[cat] ?? num) || 0));
             fill.style.width = num + "%";
             fill.style.background = riskColor(num);
             track.appendChild(fill);
             row.appendChild(track);
-            row.appendChild(el("div", "cat-val", String(num)));
+            const label = rawNum !== num ? (num + " (raw " + rawNum + ")") : String(num);
+            row.appendChild(el("div", "cat-val", label));
             dom.categoryBarsContainer.appendChild(row);
         });
 
@@ -952,28 +1174,63 @@
                 const head = el("div", "corr-title");
                 head.appendChild(el("span", "badge " + sevClass(c.severity), c.severity));
                 head.appendChild(el("span", "mono", c.correlationId));
+                if (c.correlationGroup) {
+                    head.appendChild(el("span", "badge sev-INFO", c.correlationGroup));
+                }
                 head.appendChild(el("span", "", c.patternName));
                 box.appendChild(head);
                 box.appendChild(el("div", "muted", c.analystExplanation));
-                box.appendChild(el("div", "note-line mono", "Signals: " + (c.findingIds || []).join(", ") + " | " + (c.confidenceNote || "")));
+                box.appendChild(el("div", "note-line mono", "Related Findings: " + (c.findingIds || []).join(", ")));
+                if (Array.isArray(c.sharedIocs) && c.sharedIocs.length) {
+                    const iocRow = el("div", "note-line mono");
+                    iocRow.appendChild(el("span", "dim", "Shared/Correlated IOCs: "));
+                    c.sharedIocs.forEach((ioc, idx) => {
+                        if (idx > 0) iocRow.appendChild(el("span", "dim", ", "));
+                        iocRow.appendChild(copyableSpan(ioc));
+                    });
+                    box.appendChild(iocRow);
+                }
+                if (c.confidenceNote) {
+                    box.appendChild(el("div", "note-line mono dim", c.confidenceNote));
+                }
                 dom.correlationsContainer.appendChild(box);
             });
         }
 
+        const bd = ra.scoreBreakdown || [];
+        const contribById = new Map();
+        bd.forEach((b) => contribById.set(b.findingId, b));
+
         // Standardized Findings
         const findings = r.findings || [];
-        dom.findingsCountMeta.textContent = findings.length + " FINDINGS";
+        dom.findingsCountMeta.textContent = findings.length + " FINDINGS"
+            + (supCount > 0 ? (" · " + supCount + " SUPPRESSED DUP") : "");
         clearNode(dom.findingsContainer);
         if (!findings.length) {
             dom.findingsContainer.appendChild(el("div", "empty", "No forensic anomalies detected."));
         } else {
             findings.forEach((f, idx) => {
-                const wrap = el("div", "finding" + (idx < 3 ? " open" : ""));
+                const sc = contribById.get(f.id);
+                const applied = sc ? sc.appliedWeight : f.baseWeight;
+                const factorPct = sc && sc.diminishingFactor ? Math.round(sc.diminishingFactor * 100) : 100;
+                const wrap = el("div", "finding" + (f.duplicateSuppressed ? " suppressed" : "") + (idx < 3 ? " open" : ""));
                 const head = el("div", "finding-head");
                 head.appendChild(el("span", "badge " + sevClass(f.severity), f.severity));
                 head.appendChild(el("span", "finding-id", f.id));
                 head.appendChild(el("span", "finding-title", f.title));
-                head.appendChild(el("span", "mono dim", f.category + " · w=" + f.baseWeight));
+
+                const rightMeta = el("span", "mono dim");
+                if (f.duplicateSuppressed) {
+                    rightMeta.appendChild(el("span", "badge st-na", "DUP SUPPRESSED · 0 PTS"));
+                } else if (f.baseWeight <= 0) {
+                    rightMeta.textContent = f.category + " · 0 PTS (INFO)";
+                } else if (applied < f.baseWeight) {
+                    rightMeta.textContent = f.category + " · +" + applied + " pts (" + factorPct + "% of " + f.baseWeight + ")";
+                } else {
+                    rightMeta.textContent = f.category + " · +" + applied + " pts";
+                }
+                head.appendChild(rightMeta);
+
                 head.addEventListener("click", () => wrap.classList.toggle("open"));
                 if (Array.isArray(f.matchedLines) && f.matchedLines.length) {
                     const hlCls = f.severity === "CRITICAL" ? "hl-crit" : "hl";
@@ -984,6 +1241,11 @@
 
                 const body = el("div", "finding-body");
                 body.appendChild(el("div", "", f.description));
+                if (f.duplicateSuppressed) {
+                    body.appendChild(el("div", "reco", "DEDUPLICATION: Suppressed duplicate of "
+                        + (f.duplicateOfFindingId || "primary finding") + " — "
+                        + (f.deduplicationReason || "Identical underlying indicator preserved without duplicate scoring.")));
+                }
                 if (f.evidence && Object.keys(f.evidence).length) {
                     const dl = el("dl");
                     Object.entries(f.evidence).forEach(([k, v]) => {
@@ -994,17 +1256,20 @@
                     });
                     body.appendChild(dl);
                 }
+                if (Array.isArray(f.relatedFindingIds) && f.relatedFindingIds.length) {
+                    body.appendChild(el("div", "note-line mono", "Related Findings: " + f.relatedFindingIds.join(", ")
+                        + (Array.isArray(f.correlationIds) && f.correlationIds.length ? (" · Correlations: " + f.correlationIds.join(", ")) : "")));
+                }
                 if (f.recommendation) {
                     body.appendChild(el("div", "reco", "ACTION: " + f.recommendation));
                 }
-                body.appendChild(el("div", "note-line mono", "Source: " + (f.source || "Engine") + " · Confidence: " + (f.confidence || "MEDIUM")));
+                body.appendChild(el("div", "note-line mono", "Source: " + (f.source || "Engine") + " · Finding Confidence: " + (f.confidence || "MEDIUM")));
                 wrap.appendChild(body);
                 dom.findingsContainer.appendChild(wrap);
             });
         }
 
         // Score breakdown table
-        const bd = ra.scoreBreakdown || [];
         dom.breakdownCountMeta.textContent = bd.length + " ENTRIES";
         clearNode(dom.scoreBreakdownBody);
         if (!bd.length) {
@@ -1018,7 +1283,12 @@
                 const tr = el("tr");
                 tr.appendChild(el("td", "mono", b.findingId));
                 tr.appendChild(el("td", "mono", b.category));
-                tr.appendChild(el("td", "", b.title));
+                const sigTd = el("td");
+                sigTd.textContent = b.title + " ";
+                if (b.duplicateSuppressed) {
+                    sigTd.appendChild(el("span", "badge st-na", "DUP OF " + (b.duplicateOfFindingId || "?")));
+                }
+                tr.appendChild(sigTd);
                 tr.appendChild(el("td", "mono", String(b.rawWeight)));
                 tr.appendChild(el("td", "mono", b.appliedWeight > 0 ? ("+" + b.appliedWeight) : "0"));
                 tr.appendChild(el("td", "dim", b.adjustmentNote));
@@ -1064,6 +1334,111 @@
             });
             tr.appendChild(td);
             dom.envelopeTableBody.appendChild(tr);
+        }
+
+        // Analysis Coverage Matrix
+        if (dom.coverageMatrixBody) {
+            const covChecks = Array.isArray(ra.coverageChecks) ? ra.coverageChecks : [];
+            if (dom.coverageMatrixMeta) {
+                dom.coverageMatrixMeta.textContent = (ra.completedChecks ?? 0) + " / " + (ra.totalIntendedChecks ?? 0)
+                    + " APPLICABLE (" + covVal + "%)";
+            }
+            clearNode(dom.coverageMatrixBody);
+            if (!covChecks.length) {
+                const tr = el("tr");
+                const td = el("td", "empty", "No coverage telemetry available.");
+                td.colSpan = 4;
+                tr.appendChild(td);
+                dom.coverageMatrixBody.appendChild(tr);
+            } else {
+                covChecks.forEach((ci) => {
+                    const tr = el("tr");
+                    const areaTd = el("td");
+                    areaTd.appendChild(el("div", "mono", ci.areaName || ci.areaId));
+                    areaTd.appendChild(el("div", "mono dim", ci.areaId || ""));
+                    tr.appendChild(areaTd);
+                    tr.appendChild(el("td")).appendChild(el("span", "badge " + statusClass(ci.state), ci.state));
+                    tr.appendChild(el("td", "mono", ci.state === "NOT_APPLICABLE" ? "—" : String(ci.weight)));
+                    tr.appendChild(el("td", "dim", ci.detail || ""));
+                    dom.coverageMatrixBody.appendChild(tr);
+                });
+            }
+        }
+
+        // Threat Intelligence Provenance & Disagreements
+        if (dom.tiProvenanceBody) {
+            const lookups = Array.isArray(r.externalLookups) ? r.externalLookups : [];
+            const conflicts = Array.isArray(r.intelDisagreements) ? r.intelDisagreements : [];
+            if (dom.tiProvenanceMeta) {
+                dom.tiProvenanceMeta.textContent = lookups.length + " LOOKUPS"
+                    + (conflicts.length ? (" · " + conflicts.length + " CONFLICT(S)") : "");
+            }
+            if (dom.intelDisagreementsContainer) {
+                clearNode(dom.intelDisagreementsContainer);
+                dom.intelDisagreementsContainer.hidden = !conflicts.length;
+                conflicts.forEach((pd) => {
+                    const box = el("div", "conflict-box");
+                    const head = el("div", "verdict-row");
+                    head.appendChild(el("span", "badge " + statusClass(pd.conflictType), pd.conflictType));
+                    head.appendChild(el("span", "mono", pd.iocType + ": "));
+                    head.appendChild(copyableSpan(pd.iocValue));
+                    box.appendChild(head);
+                    box.appendChild(el("div", "mono", "Adverse: " + (pd.adverseProviderSummaries || []).join(" ; ")));
+                    box.appendChild(el("div", "mono", "Clean: " + (pd.cleanProviderSummaries || []).join(" ; ")));
+                    if (pd.analyticalGuidance) {
+                        box.appendChild(el("div", "dim", pd.analyticalGuidance));
+                    }
+                    dom.intelDisagreementsContainer.appendChild(box);
+                });
+            }
+            clearNode(dom.tiProvenanceBody);
+            if (!lookups.length) {
+                const tr = el("tr");
+                const td = el("td", "empty", "No external DNS or Threat-Intelligence queries recorded.");
+                td.colSpan = 5;
+                tr.appendChild(td);
+                dom.tiProvenanceBody.appendChild(tr);
+            } else {
+                lookups.forEach((lp) => {
+                    const tr = el("tr");
+                    const iocTd = el("td", "mono wrap");
+                    iocTd.appendChild(copyableSpan(lp.queriedValue || "—"));
+                    iocTd.appendChild(el("div", "dim", lp.iocType || lp.lookupType || ""));
+                    tr.appendChild(iocTd);
+
+                    tr.appendChild(el("td", "", lp.dataSource || "—"));
+
+                    const vTd = el("td");
+                    const verdict = lp.standardizedVerdict || lp.resultState || "UNKNOWN";
+                    vTd.appendChild(el("span", "badge " + statusClass(verdict), verdict));
+                    if (lp.providerScore !== null && lp.providerScore !== undefined) {
+                        vTd.appendChild(el("div", "mono dim", "score=" + lp.providerScore));
+                    }
+                    tr.appendChild(vTd);
+
+                    let freshLabel = "LIVE";
+                    if (lp.stale) {
+                        freshLabel = "STALE" + (lp.freshnessSeconds != null ? (" (" + lp.freshnessSeconds + "s)") : "");
+                    } else if (lp.cached) {
+                        freshLabel = "CACHED" + (lp.ttlSeconds != null ? (" (TTL " + lp.ttlSeconds + "s)") : "");
+                    } else if (lp.ttlSeconds != null) {
+                        freshLabel = "FRESH (TTL " + lp.ttlSeconds + "s)";
+                    } else {
+                        freshLabel = lp.resultState || "—";
+                    }
+                    tr.appendChild(el("td", "mono", freshLabel));
+
+                    const detTd = el("td");
+                    detTd.appendChild(el("div", "mono dim", lp.lookupTimestamp || "—"));
+                    const msg = lp.failureDetail
+                        ? ((lp.returnedResult ? lp.returnedResult + " — " : "") + lp.failureDetail)
+                        : (lp.returnedResult || "—");
+                    detTd.appendChild(el("div", "wrap", msg));
+                    tr.appendChild(detTd);
+
+                    dom.tiProvenanceBody.appendChild(tr);
+                });
+            }
         }
     }
 
@@ -2858,8 +3233,23 @@
     }
 
     // ---------- SETTINGS & SHUTDOWN ----------
+    function setSettingsEditable(editable, noteText) {
+        dom.vtApiKeyInput.disabled = !editable;
+        dom.abuseApiKeyInput.disabled = !editable;
+        dom.saveSettingsBtn.disabled = !editable;
+        if (!editable) {
+            dom.clearVtKeyBtn.disabled = true;
+            dom.clearAbuseKeyBtn.disabled = true;
+        }
+        if (dom.settingsNoteLine && noteText) {
+            dom.settingsNoteLine.textContent = noteText;
+        }
+    }
+
     function renderSettingsStatus(st) {
         if (!st) return;
+        setSettingsEditable(true,
+            "Keys are stored locally in config.json and take effect immediately on the next analysis without restarting the application.");
         dom.settingsDataDir.textContent = st.dataDirectory || "~/EML-Forensics-Data";
 
         dom.vtStatusBadge.textContent = st.vtConfigured ? "CONFIGURED" : "NOT SET";
@@ -2885,7 +3275,19 @@
         dom.settingsModal.hidden = false;
         try {
             const res = await apiFetch("/api/settings");
-            if (res.ok) renderSettingsStatus(await res.json());
+            if (res.ok) {
+                renderSettingsStatus(await res.json());
+            } else if (res.status === 403) {
+                dom.settingsDataDir.textContent = "[REMOTE PROFILE — MANAGED ON HOST]";
+                dom.vtStatusBadge.textContent = "HOST ENV";
+                dom.vtStatusBadge.className = "badge st-na";
+                dom.vtMaskedInfo.textContent = "";
+                dom.abuseStatusBadge.textContent = "HOST ENV";
+                dom.abuseStatusBadge.className = "badge st-na";
+                dom.abuseMaskedInfo.textContent = "";
+                setSettingsEditable(false,
+                    "Administrative /api/settings access is disabled for remote clients. Configure VT_API_KEY and ABUSEIPDB_API_KEY via server environment variables.");
+            }
         } catch (err) {
             showError("Failed to read local settings: " + err.message);
         }
@@ -2988,6 +3390,7 @@
             } else if (e.key === "Escape") {
                 if (!dom.settingsModal.hidden) closeSettingsModal();
                 if (!dom.shutdownModal.hidden) dom.shutdownModal.hidden = true;
+                if (dom.remoteAuthModal && !dom.remoteAuthModal.hidden) closeRemoteAuthModal();
             }
         });
 
@@ -3120,6 +3523,35 @@
         dom.clearVtKeyBtn.addEventListener("click", () => saveSettingsKeys({ clearVt: true }, "VIRUSTOTAL KEY CLEARED"));
         dom.clearAbuseKeyBtn.addEventListener("click", () => saveSettingsKeys({ clearAbuseIpDb: true }, "ABUSEIPDB KEY CLEARED"));
 
+        if (dom.remoteAuthBtn) {
+            dom.remoteAuthBtn.addEventListener("click", () => openRemoteAuthModal(""));
+        }
+        if (dom.closeRemoteAuthTopBtn) {
+            dom.closeRemoteAuthTopBtn.addEventListener("click", closeRemoteAuthModal);
+        }
+        if (dom.cancelRemoteAuthBtn) {
+            dom.cancelRemoteAuthBtn.addEventListener("click", closeRemoteAuthModal);
+        }
+        if (dom.remoteAuthModal) {
+            dom.remoteAuthModal.addEventListener("click", (e) => {
+                if (e.target === dom.remoteAuthModal) closeRemoteAuthModal();
+            });
+        }
+        if (dom.submitRemoteAuthBtn) {
+            dom.submitRemoteAuthBtn.addEventListener("click", submitRemoteBearerToken);
+        }
+        if (dom.clearRemoteTokenBtn) {
+            dom.clearRemoteTokenBtn.addEventListener("click", clearRemoteBearerToken);
+        }
+        if (dom.remoteBearerInput) {
+            dom.remoteBearerInput.addEventListener("keydown", (e) => {
+                if (e.key === "Enter") {
+                    e.preventDefault();
+                    submitRemoteBearerToken();
+                }
+            });
+        }
+
         dom.exitAppBtn.addEventListener("click", () => { dom.shutdownModal.hidden = false; });
         dom.cancelShutdownBtn.addEventListener("click", () => { dom.shutdownModal.hidden = true; });
         dom.shutdownModal.addEventListener("click", (e) => {
@@ -3128,10 +3560,25 @@
         dom.confirmShutdownBtn.addEventListener("click", triggerServerShutdown);
 
         updateInputLineCount();
-        ensureCsrfToken(false).catch(() => {});
-        loadCases();
-        loadEvidenceList();
-        apiFetch("/api/settings").then((r) => r.ok ? r.json() : null).then(renderSettingsStatus).catch(() => {});
+        (async () => {
+            const casesRes = await apiFetch("/api/cases");
+            if (casesRes.status === 401) {
+                // Remote mode detected — modal is already opened by apiFetch; wait for analyst token input
+                return;
+            }
+            if (casesRes.ok) {
+                const list = await casesRes.json().catch(() => []);
+                state.cases = Array.isArray(list) ? list : [];
+                dom.tabCountCases.textContent = String(state.cases.length);
+                renderCasesList();
+                if (!state.selectedCaseId && state.cases.length) {
+                    openCaseDetail(state.cases[0].caseId);
+                }
+            }
+            ensureCsrfToken(false).catch(() => {});
+            loadEvidenceList();
+            apiFetch("/api/settings").then((r) => r.ok ? r.json() : null).then(renderSettingsStatus).catch(() => {});
+        })().catch(() => {});
     }
 
     init();

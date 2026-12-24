@@ -1,0 +1,12 @@
+Return-Path: <mailer@paypa1-resolution.example>
+Received: from vps-88.bulletproof.example ([93.184.215.41]) by mx01.recipient-org.example with ESMTP id P101; Fri, 19 Dec 2026 13:10:00 +0000
+Authentication-Results: mx01.recipient-org.example; spf=fail smtp.mailfrom=mailer@paypa1-resolution.example; dkim=none; dmarc=fail header.from=paypa1-resolution.example
+From: "PayPal Account Center" <security@paypa1-resolution.example>
+To: ap@recipient-org.example
+Subject: PayPal Security Notice: Unusual Sign-In Activity
+Date: Fri, 19 Dec 2026 13:09:50 +0000
+Message-ID: <p101@paypa1-resolution.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset="UTF-8"
+
+<html><body><p>PayPal detected unusual sign-in activity on your business wallet.</p><p>Confirm identity: <a href="https://paypa1-resolution.example/signin">https://www.paypal.com/signin</a></p></body></html>

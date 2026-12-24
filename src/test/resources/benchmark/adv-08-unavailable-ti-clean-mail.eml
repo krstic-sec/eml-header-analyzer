@@ -1,0 +1,13 @@
+Return-Path: <ops@trusted-corp.example>
+Received: from mta01.trusted-corp.example ([93.184.216.14]) by mx01.recipient-org.example with ESMTPS id A208; Fri, 19 Dec 2026 15:00:00 +0000
+Authentication-Results: mx01.recipient-org.example; spf=pass smtp.mailfrom=ops@trusted-corp.example; dkim=pass header.d=trusted-corp.example; dmarc=pass header.from=trusted-corp.example
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=trusted-corp.example; s=bench2026; h=from:to:subject:date:message-id; bh=xrXXLR9vVF8Ruu5K4c2PsMXyRNr/2wxN4OYOOMZosTc=; b=VTSkAidKIiJs+e1oJwZyZkr5GCr8LO4SSJOIMg0674ACnMJpviKmyAyoPc/saY0+ghFR31O+3ETH6o2uxv7/hijzQXrnIJjWZqXWv7wbreED7XpX6Hq2yrXZq3gzglLmiJgnY+ov03mjjUCVbg8a+EkWMDXUweNNaasTfs7mNtrhTycW9wG3RpdHyGEj80m/2evunQfBbmv2EKuqTVAnRDYIM01zLoGzeeJiF804llt/k4Q1HEhcjv1P9L/lkiXvD5V7igPaGN3EJoT2XzKd+C+ZgZZ/u2tWcSRPvOfzJoU5VRM04KWIawhi12YD+G5zWZnzvPZ6JzUp8RzURgiGow==
+From: "Trusted Corp Operations" <ops@trusted-corp.example>
+To: team@recipient-org.example
+Subject: Weekly Backup Verification Complete
+Date: Fri, 19 Dec 2026 14:59:50 +0000
+Message-ID: <20261219145950.908@trusted-corp.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="UTF-8"
+
+All weekly offline backup checksums verified successfully. Status: https://status.trusted-corp.example/backups

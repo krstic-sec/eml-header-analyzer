@@ -33,4 +33,13 @@ public record RdapDomainInfo(
         this(sourceField, domain, queried, found, lookupStatus, registrationDate,
                 ageDays, newlyRegistered, registrar, lookupTimestamp, error, false, null);
     }
+
+    public RdapDomainInfo asStaleFallback(String requestedSourceField, long ageSeconds, String outageReason) {
+        return new RdapDomainInfo(
+                requestedSourceField, domain, queried, found, LookupStatus.STALE,
+                registrationDate, ageDays, newlyRegistered, registrar, lookupTimestamp,
+                "Stale cached RDAP record (age " + ageSeconds + "s) retained during registry outage: " + outageReason,
+                true, 0L
+        );
+    }
 }

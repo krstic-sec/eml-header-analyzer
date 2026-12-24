@@ -26,6 +26,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 @Service
 public class AbuseIpDbService {
@@ -33,6 +34,7 @@ public class AbuseIpDbService {
     private static final Logger log = LoggerFactory.getLogger(AbuseIpDbService.class);
     private static final int MAX_CACHE_ENTRIES = 1_024;
     public static final long CACHE_TTL_MS = 300_000L;
+    public static final long STALE_WINDOW_MS = 3_600_000L;
 
     public record RawHttpReply(int statusCode, String body) {}
 
@@ -41,13 +43,19 @@ public class AbuseIpDbService {
         RawHttpReply get(String apiUrl, String apiKey) throws Exception;
     }
 
-    private record CachedItem(AbuseIpDbResult result, long expiresAtMillis) {}
+    private record CachedItem(
+            AbuseIpDbResult result,
+            long fetchedAtMillis,
+            long freshUntilMillis,
+            long staleUntilMillis
+    ) {}
 
     private final String staticApiKey;
     private final LocalConfigService configService;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
     private final AbuseTransport transport;
+    private final LongSupplier clockMillis;
     private final Map<String, CachedItem> cache = new ConcurrentHashMap<>();
     private volatile String lastObservedKey = "";
 
@@ -61,13 +69,23 @@ public class AbuseIpDbService {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         this.transport = this::defaultHttpGet;
+        this.clockMillis = System::currentTimeMillis;
     }
 
     public AbuseIpDbService(String apiKey, ObjectMapper objectMapper) {
-        this(apiKey, objectMapper, null);
+        this(apiKey, objectMapper, null, System::currentTimeMillis);
     }
 
     public AbuseIpDbService(String apiKey, ObjectMapper objectMapper, AbuseTransport customTransport) {
+        this(apiKey, objectMapper, customTransport, System::currentTimeMillis);
+    }
+
+    public AbuseIpDbService(
+            String apiKey,
+            ObjectMapper objectMapper,
+            AbuseTransport customTransport,
+            LongSupplier clockMillis
+    ) {
         this.configService = null;
         this.staticApiKey = apiKey != null ? apiKey.trim() : "";
         this.objectMapper = objectMapper;
@@ -78,6 +96,7 @@ public class AbuseIpDbService {
                         .build()
                 : null;
         this.transport = customTransport != null ? customTransport : this::defaultHttpGet;
+        this.clockMillis = clockMillis != null ? clockMillis : System::currentTimeMillis;
     }
 
     private RawHttpReply defaultHttpGet(String apiUrl, String activeKey) throws Exception {
@@ -129,15 +148,18 @@ public class AbuseIpDbService {
         }
 
         CachedItem item = cache.get(ip);
-        long now = System.currentTimeMillis();
+        long now = clockMillis.getAsLong();
         if (item != null) {
-            if (now < item.expiresAtMillis()) {
-                return item.result().asCachedHit((item.expiresAtMillis() - now) / 1000L);
+            if (now < item.freshUntilMillis()) {
+                return item.result().asCachedHit((item.freshUntilMillis() - now) / 1000L);
             }
-            cache.remove(ip, item);
+            if (now >= item.staleUntilMillis()) {
+                cache.remove(ip, item);
+                item = null;
+            }
         }
 
-        String ts = DateTimeFormatter.ISO_INSTANT.format(Instant.now());
+        String ts = DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(now));
         long ttlSec = CACHE_TTL_MS / 1000L;
         String reportUrl = "https://www.abuseipdb.com/check/" + ip;
         try {
@@ -147,8 +169,9 @@ public class AbuseIpDbService {
                     activeKey
             );
             if (response.statusCode() == 429) {
-                return new AbuseIpDbResult(true, true, LookupStatus.RATE_LIMITED, ip, 0, 0,
-                        null, null, null, false, reportUrl, "Rate limited (HTTP 429)", ts, false, null);
+                return fallbackOrResult(item, clockMillis.getAsLong(), new AbuseIpDbResult(
+                        true, true, LookupStatus.RATE_LIMITED, ip, 0, 0,
+                        null, null, null, false, reportUrl, "Rate limited (HTTP 429)", ts, false, null));
             }
             if (response.statusCode() == 200 && response.body() != null) {
                 JsonNode data = objectMapper.readTree(response.body()).path("data");
@@ -163,26 +186,39 @@ public class AbuseIpDbService {
 
                 AbuseIpDbResult result = new AbuseIpDbResult(true, true, st, ip, score, reports,
                         usageType, isp, countryCode, isTor, reportUrl, null, ts, false, ttlSec);
+                long fetched = clockMillis.getAsLong();
                 if (cache.size() >= MAX_CACHE_ENTRIES) cache.clear();
-                cache.put(ip, new CachedItem(result, System.currentTimeMillis() + CACHE_TTL_MS));
+                cache.put(ip, new CachedItem(result, fetched, fetched + CACHE_TTL_MS, fetched + STALE_WINDOW_MS));
                 return result;
             }
-            // Do NOT cache transient HTTP error responses
-            return new AbuseIpDbResult(true, true, LookupStatus.LOOKUP_FAILED, ip, 0, 0,
-                    null, null, null, false, reportUrl, "HTTP " + response.statusCode(), ts, false, null);
+            // Do NOT overwrite prior cached intelligence on transient HTTP error responses
+            return fallbackOrResult(item, clockMillis.getAsLong(), new AbuseIpDbResult(
+                    true, true, LookupStatus.LOOKUP_FAILED, ip, 0, 0,
+                    null, null, null, false, reportUrl, "HTTP " + response.statusCode(), ts, false, null));
         } catch (HttpTimeoutException | SocketTimeoutException te) {
             log.debug("AbuseIPDB lookup timed out for {}: {}", ip, te.toString());
-            return new AbuseIpDbResult(true, true, LookupStatus.TIMEOUT, ip, 0, 0,
-                    null, null, null, false, reportUrl, "AbuseIPDB request timed out", ts, false, null);
+            return fallbackOrResult(item, clockMillis.getAsLong(), new AbuseIpDbResult(
+                    true, true, LookupStatus.TIMEOUT, ip, 0, 0,
+                    null, null, null, false, reportUrl, "AbuseIPDB request timed out", ts, false, null));
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             log.debug("AbuseIPDB lookup interrupted for {}", ip);
-            return new AbuseIpDbResult(true, true, LookupStatus.TIMEOUT, ip, 0, 0,
-                    null, null, null, false, reportUrl, "Lookup timed out / interrupted", ts, false, null);
+            return fallbackOrResult(item, clockMillis.getAsLong(), new AbuseIpDbResult(
+                    true, true, LookupStatus.TIMEOUT, ip, 0, 0,
+                    null, null, null, false, reportUrl, "Lookup timed out / interrupted", ts, false, null));
         } catch (Exception e) {
             log.debug("AbuseIPDB lookup failed for {}: {}", ip, e.toString());
-            return new AbuseIpDbResult(true, true, LookupStatus.LOOKUP_FAILED, ip, 0, 0,
-                    null, null, null, false, reportUrl, "Lookup error: " + e.getClass().getSimpleName(), ts, false, null);
+            return fallbackOrResult(item, clockMillis.getAsLong(), new AbuseIpDbResult(
+                    true, true, LookupStatus.LOOKUP_FAILED, ip, 0, 0,
+                    null, null, null, false, reportUrl, "Lookup error: " + e.getClass().getSimpleName(), ts, false, null));
         }
+    }
+
+    private static AbuseIpDbResult fallbackOrResult(CachedItem priorItem, long now, AbuseIpDbResult liveError) {
+        if (priorItem != null && now < priorItem.staleUntilMillis()) {
+            long ageSec = Math.max(1L, (now - priorItem.fetchedAtMillis()) / 1000L);
+            return priorItem.result().asStaleFallback(ageSec, liveError.error());
+        }
+        return liveError;
     }
 }

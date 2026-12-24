@@ -2,13 +2,14 @@ package com.eml.analyzer.integration;
 
 /**
  * Normalized threat intelligence and DNS lookup status.
- * Unavailable, unconfigured, or timed-out lookups are never conflated with CLEAN results.
+ * Unavailable, unconfigured, stale, unknown, or timed-out lookups are never conflated with CLEAN results.
  */
 public enum LookupStatus {
     CLEAN,
     MALICIOUS,
     SUSPICIOUS,
     NO_RESULT,
+    STALE,
     TIMEOUT,
     LOOKUP_FAILED,
     RATE_LIMITED,

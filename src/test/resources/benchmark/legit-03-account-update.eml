@@ -1,0 +1,16 @@
+Return-Path: <notifications@trusted-corp.example>
+Received: from mta01.trusted-corp.example ([93.184.216.12]) by mx01.recipient-org.example with ESMTPS id B103; Fri, 19 Dec 2026 09:15:00 +0000
+Authentication-Results: mx01.recipient-org.example; spf=pass smtp.mailfrom=notifications@trusted-corp.example; dkim=pass header.d=trusted-corp.example; dmarc=pass header.from=trusted-corp.example
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=trusted-corp.example; s=bench2026; h=from:to:subject:date:message-id; bh=c1ZXzfaqSnAVaRMsBohehPtBUpnsP4agRLzK4pAGMjw=; b=B88p8lAwE8ITtIiZKUjoDSwn/HlbYKVLoyABjUGrno/AENJwZzPYoQOIZMozD23yQ+w/9fzTTkLJ1WeBNS4N+1A1FN3Ut0OuhbZmgrqr24WPB1tcFg/cbl3KSS7ZvsXmwy+8OHWCuLBs1ggNIx+7bw8rHkFbu3V0/8o3emJ3Cj0W6wB3xeM+HZUJRSX9HRUyfGczMhz5ATKOcJgt4rmfj6Qas9UYmdVuP3cbtlb96KIPRVNqQzdf6LEVGcyDed+TSwchVhyeGEoHLIQ3+t9qHIxmoMP4SDDE3dj0MxQ1MkcTOzSybxWFFDvLY1Ewh3771RCuZHc1ecK51JMGQvV3mw==
+From: "Trusted Corp Account Center" <notifications@trusted-corp.example>
+To: employee@recipient-org.example
+Subject: Profile Timezone Preference Updated
+Date: Fri, 19 Dec 2026 09:14:55 +0000
+Message-ID: <20261219091455.301@trusted-corp.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="UTF-8"
+
+Hello,
+
+Your display timezone preference was updated to Europe/Belgrade.
+Review settings: https://portal.trusted-corp.example/settings/profile

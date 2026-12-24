@@ -8,10 +8,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 
 /**
  * Persistent local configuration store (${user.home}/EML-Forensics-Data/config.json)
@@ -58,6 +61,10 @@ public class LocalConfigService {
         try {
             if (this.configFile.getParent() != null) {
                 Files.createDirectories(this.configFile.getParent());
+                applyOwnerOnlyPermissions(this.configFile.getParent(), true);
+            }
+            if (Files.exists(this.configFile)) {
+                applyOwnerOnlyPermissions(this.configFile, false);
             }
         } catch (IOException e) {
             throw new IllegalStateException("Failed to initialize config directory: " + this.configFile.getParent(), e);
@@ -162,12 +169,20 @@ public class LocalConfigService {
     private void writeToDisk(StoredConfig cfg) {
         Path tmp = configFile.resolveSibling(configFile.getFileName().toString() + ".tmp");
         try {
+            if (configFile.getParent() != null) {
+                Files.createDirectories(configFile.getParent());
+                applyOwnerOnlyPermissions(configFile.getParent(), true);
+            }
+            Files.deleteIfExists(tmp);
+            Files.createFile(tmp);
+            applyOwnerOnlyPermissions(tmp, false);
             mapper.writeValue(tmp.toFile(), cfg);
             try {
                 Files.move(tmp, configFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             } catch (IOException atomicEx) {
                 Files.move(tmp, configFile, StandardCopyOption.REPLACE_EXISTING);
             }
+            applyOwnerOnlyPermissions(configFile, false);
         } catch (IOException ex) {
             throw new IllegalStateException("Failed to write config.json", ex);
         } finally {
@@ -179,19 +194,48 @@ public class LocalConfigService {
         }
     }
 
+    static void applyOwnerOnlyPermissions(Path path, boolean directory) {
+        if (path == null || !Files.exists(path)) {
+            return;
+        }
+        try {
+            PosixFileAttributeView posixView = Files.getFileAttributeView(path, PosixFileAttributeView.class);
+            if (posixView != null) {
+                Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(directory ? "rwx------" : "rw-------"));
+                return;
+            }
+        } catch (UnsupportedOperationException | IOException | SecurityException ex) {
+            log.debug("POSIX permission restriction skipped for {}: {}", path.getFileName(), ex.toString());
+        }
+        try {
+            File f = path.toFile();
+            f.setReadable(false, false);
+            f.setReadable(true, true);
+            f.setWritable(false, false);
+            f.setWritable(true, true);
+            if (directory) {
+                f.setExecutable(false, false);
+                f.setExecutable(true, true);
+            }
+        } catch (SecurityException ex) {
+            log.debug("Owner-only file attribute restriction skipped for {}: {}", path.getFileName(), ex.toString());
+        }
+    }
+
     private static String redactHomePath(String rawPath) {
         if (rawPath == null || rawPath.isBlank()) return "~/EML-Forensics-Data";
+        Path targetNorm = Path.of(rawPath).toAbsolutePath().normalize();
         String userHome = System.getProperty("user.home");
         if (userHome != null && !userHome.isBlank()) {
             Path homeNorm = Path.of(userHome).toAbsolutePath().normalize();
-            Path targetNorm = Path.of(rawPath).toAbsolutePath().normalize();
             if (targetNorm.startsWith(homeNorm)) {
                 Path rel = homeNorm.relativize(targetNorm);
                 String relStr = rel.toString().replace('\\', '/');
                 return relStr.isEmpty() ? "~" : ("~/" + relStr);
             }
         }
-        return rawPath;
+        Path leaf = targetNorm.getFileName();
+        return leaf != null ? ("[DATA_DIR]/" + leaf) : "[DATA_DIR]";
     }
 
     private static String clean(String propVal, String envFallback) {

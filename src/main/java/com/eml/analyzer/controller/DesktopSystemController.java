@@ -37,17 +37,30 @@ public class DesktopSystemController {
     private final CsrfTokenService csrfTokenService;
     private final ConfigurableApplicationContext appContext;
     private final boolean suppressJvmExit;
+    private final boolean remoteEnabled;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public DesktopSystemController(
             LocalConfigService configService,
             CsrfTokenService csrfTokenService,
             ConfigurableApplicationContext appContext,
-            @Value("${app.desktop.suppress-jvm-exit:false}") boolean suppressJvmExit
+            @Value("${app.desktop.suppress-jvm-exit:false}") boolean suppressJvmExit,
+            @Value("${app.remote.enabled:false}") boolean remoteEnabled
     ) {
         this.configService = configService;
         this.csrfTokenService = csrfTokenService;
         this.appContext = appContext;
         this.suppressJvmExit = suppressJvmExit;
+        this.remoteEnabled = remoteEnabled;
+    }
+
+    public DesktopSystemController(
+            LocalConfigService configService,
+            CsrfTokenService csrfTokenService,
+            ConfigurableApplicationContext appContext,
+            boolean suppressJvmExit
+    ) {
+        this(configService, csrfTokenService, appContext, suppressJvmExit, false);
     }
 
     public record UpdateSettingsRequest(
@@ -63,12 +76,14 @@ public class DesktopSystemController {
     }
 
     @GetMapping("/settings")
-    public SettingsStatus getSettings() {
+    public SettingsStatus getSettings(HttpServletRequest request) {
+        requireLoopbackAdminAccess(request, "Settings endpoint is restricted strictly to localhost.");
         return configService.getStatus();
     }
 
     @PutMapping(value = "/settings", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public SettingsStatus updateSettings(@RequestBody UpdateSettingsRequest req) {
+    public SettingsStatus updateSettings(@RequestBody UpdateSettingsRequest req, HttpServletRequest request) {
+        requireLoopbackAdminAccess(request, "Settings mutation is restricted strictly to localhost.");
         if (req == null) {
             return configService.getStatus();
         }
@@ -82,12 +97,13 @@ public class DesktopSystemController {
 
     @PostMapping("/shutdown")
     public ResponseEntity<Map<String, String>> shutdown(HttpServletRequest request) {
-        String remoteAddr = request != null && request.getRemoteAddr() != null
-                ? request.getRemoteAddr().trim()
-                : "";
-        if (!LOOPBACK_ADDRS.contains(remoteAddr)) {
+        if (!isLoopbackRequest(request)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
                     .body(Map.of("error", "Shutdown endpoint is restricted strictly to localhost."));
+        }
+        if (remoteEnabled && !isLoopbackRequest(request)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("error", "Administrative host operations are disabled for remote clients."));
         }
 
         if (!suppressJvmExit) {
@@ -105,5 +121,21 @@ public class DesktopSystemController {
         }
 
         return ResponseEntity.ok(Map.of("status", "SHUTTING_DOWN"));
+    }
+
+    private void requireLoopbackAdminAccess(HttpServletRequest request, String message) {
+        if (!isLoopbackRequest(request)) {
+            throw new SecurityException(message);
+        }
+        if (remoteEnabled && !isLoopbackRequest(request)) {
+            throw new SecurityException("Administrative host operations are disabled for remote clients.");
+        }
+    }
+
+    private static boolean isLoopbackRequest(HttpServletRequest request) {
+        String remoteAddr = request != null && request.getRemoteAddr() != null
+                ? request.getRemoteAddr().trim()
+                : "";
+        return LOOPBACK_ADDRS.contains(remoteAddr);
     }
 }

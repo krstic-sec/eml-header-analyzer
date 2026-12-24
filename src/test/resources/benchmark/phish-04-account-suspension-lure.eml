@@ -1,0 +1,12 @@
+Return-Path: <alert@apple-verify-now.example>
+Received: from host.apple-verify-now.example ([93.184.215.44]) by mx01.recipient-org.example with ESMTP id P104; Fri, 19 Dec 2026 13:30:00 +0000
+Authentication-Results: mx01.recipient-org.example; spf=softfail smtp.mailfrom=alert@apple-verify-now.example; dkim=none; dmarc=none
+From: "Apple Support" <alert@apple-verify-now.example>
+To: ceo@recipient-org.example
+Subject: Urgent: Your Apple ID Will Be Suspended Within 24 Hours
+Date: Fri, 19 Dec 2026 13:29:40 +0000
+Message-ID: <p104@apple-verify-now.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset="UTF-8"
+
+<html><body><p>Your iCloud billing profile expired and your account will be locked within 24 hours unless you update your card details immediately.</p><p><a href="https://apple-verify-now.example/unlock">https://appleid.apple.com/account/manage</a></p></body></html>

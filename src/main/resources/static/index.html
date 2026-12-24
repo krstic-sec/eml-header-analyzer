@@ -3,9 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>EML.FORENSICS // Enterprise SOC Threat Intel Workbench</title>
+    <title>EML.FORENSICS // Local Email Forensics &amp; Phishing Triage Workbench</title>
     <link rel="icon" type="image/x-icon" href="/favicon.ico">
-    <link rel="stylesheet" href="/styles.css?v=3.0">
+    <link rel="stylesheet" href="/styles.css?v=4.1">
 </head>
 <body>
 <div class="soc-shell">
@@ -56,6 +56,7 @@
         </div>
 
         <div class="toolbar-group">
+            <button type="button" class="btn btn-danger" id="remoteAuthBtn" hidden title="Set, rotate, or clear in-memory Bearer token for remote deployment profile">AUTH: LOCKED</button>
             <button type="button" class="btn" id="jumpEvidenceBtn">EVIDENCE</button>
             <button type="button" class="btn" id="jumpCasesBtn">CASES</button>
             <button type="button" class="btn btn-accent" id="jumpExportBtn" disabled>EXPORT</button>
@@ -172,16 +173,44 @@
                                 <span class="sec-meta mono" id="intelStatusMeta">VT:OFF · ABUSEIPDB:OFF</span>
                             </div>
                             <div class="verdict-grid">
-                                <div class="score-cell">
-                                    <div class="score-num" id="riskBigNum">0</div>
-                                    <div class="score-scale" id="riskScaleText">0 / 100 · LOW</div>
-                                    <div class="score-bar"><div id="riskBarFill"></div></div>
-                                    <div class="mono muted" id="confidenceLine">CONF: --</div>
+                                <div class="metrics-trio">
+                                    <div class="score-cell metric-box">
+                                        <div class="metric-label mono">1. RISK SCORE</div>
+                                        <div class="score-num" id="riskBigNum">0</div>
+                                        <div class="score-scale" id="riskScaleText">0 / 100 · LOW</div>
+                                        <div class="score-bar"><div id="riskBarFill"></div></div>
+                                        <div class="metric-def" id="riskMetricDef">Observed threat indicator severity (0-100).</div>
+                                    </div>
+                                    <div class="score-cell metric-box">
+                                        <div class="metric-label mono">2. CONFIDENCE</div>
+                                        <div class="score-num" id="confBigNum">0%</div>
+                                        <div class="score-scale" id="confScaleText">-- · 0%</div>
+                                        <div class="score-bar"><div id="confBarFill"></div></div>
+                                        <div class="metric-def" id="confMetricDef">Strength &amp; verification of supporting evidence.</div>
+                                    </div>
+                                    <div class="score-cell metric-box">
+                                        <div class="metric-label mono">3. COVERAGE</div>
+                                        <div class="score-num" id="covBigNum">0%</div>
+                                        <div class="score-scale" id="covScaleText">-- · 0 / 0</div>
+                                        <div class="score-bar"><div id="covBarFill"></div></div>
+                                        <div class="metric-def" id="covMetricDef">Applicable forensic checks completed.</div>
+                                    </div>
                                 </div>
                                 <div class="verdict-cell">
                                     <div class="verdict-row" id="verdictBadgesRow"></div>
                                     <div class="summary-text" id="socVerdictText"></div>
                                     <div class="note-line mono" id="confidenceRationaleText"></div>
+                                    <div class="note-line mono dim" id="confidenceLine">THRESHOLDS: LOW 0-24 · MEDIUM 25-49 · HIGH 50-74 · CRITICAL 75-100</div>
+                                    <div class="explain-grid">
+                                        <div class="explain-col">
+                                            <div class="explain-head mono">PRIMARY SCORE DRIVERS</div>
+                                            <ul class="explain-list" id="primaryDriversList"></ul>
+                                        </div>
+                                        <div class="explain-col">
+                                            <div class="explain-head mono">EVIDENCE TO IMPROVE ASSESSMENT</div>
+                                            <ul class="explain-list" id="improvementHintsList"></ul>
+                                        </div>
+                                    </div>
                                     <div class="mitre-list" id="mitreContainer"></div>
                                 </div>
                             </div>
@@ -244,6 +273,50 @@
                                 <div class="sec-body flush">
                                     <table class="kv">
                                         <tbody id="envelopeTableBody"></tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="grid-2">
+                            <div class="section">
+                                <div class="sec-head">
+                                    <span class="sec-title">ANALYSIS COVERAGE MATRIX (APPLICABLE VS COMPLETED)</span>
+                                    <span class="sec-meta mono" id="coverageMatrixMeta">0 / 0 APPLICABLE</span>
+                                </div>
+                                <div class="sec-body flush table-wrap">
+                                    <table class="soc">
+                                        <thead>
+                                        <tr>
+                                            <th>ANALYSIS AREA</th>
+                                            <th>STATUS</th>
+                                            <th>WT</th>
+                                            <th>EXECUTION DETAIL</th>
+                                        </tr>
+                                        </thead>
+                                        <tbody id="coverageMatrixBody"></tbody>
+                                    </table>
+                                </div>
+                            </div>
+
+                            <div class="section">
+                                <div class="sec-head">
+                                    <span class="sec-title">THREAT INTELLIGENCE PROVENANCE &amp; PROVIDER CONFLICTS</span>
+                                    <span class="sec-meta mono" id="tiProvenanceMeta">0 LOOKUPS</span>
+                                </div>
+                                <div class="sec-body" id="intelDisagreementsContainer" hidden></div>
+                                <div class="sec-body flush table-wrap">
+                                    <table class="soc">
+                                        <thead>
+                                        <tr>
+                                            <th>IOC</th>
+                                            <th>PROVIDER</th>
+                                            <th>VERDICT</th>
+                                            <th>FRESHNESS</th>
+                                            <th>UTC &amp; DETAIL</th>
+                                        </tr>
+                                        </thead>
+                                        <tbody id="tiProvenanceBody"></tbody>
                                     </table>
                                 </div>
                             </div>
@@ -583,13 +656,49 @@
                 </div>
             </div>
 
-            <div class="note-line mono">
+            <div class="note-line mono" id="settingsNoteLine">
                 Keys are stored locally in config.json and take effect immediately on the next analysis without restarting the application.
             </div>
         </div>
         <div class="modal-foot">
             <button type="button" class="btn" id="closeSettingsBtn">CANCEL</button>
             <button type="button" class="btn btn-accent" id="saveSettingsBtn">SAVE KEYS</button>
+        </div>
+    </div>
+</div>
+
+<!-- REMOTE PROFILE IN-MEMORY BEARER AUTH MODAL -->
+<div class="modal-backdrop" id="remoteAuthModal" hidden role="dialog" aria-modal="true" aria-labelledby="remoteAuthModalTitle">
+    <div class="modal-box">
+        <div class="sec-head">
+            <span class="sec-title" id="remoteAuthModalTitle">REMOTE PROFILE // BEARER API AUTHENTICATION</span>
+            <button type="button" class="btn-mini" id="closeRemoteAuthTopBtn">CLOSE</button>
+        </div>
+        <div class="modal-body">
+            <div class="modal-info mono">
+                SESSION STATUS: <span id="remoteAuthStatusBadge" class="badge st-bad">LOCKED (TOKEN REQUIRED)</span>
+            </div>
+
+            <div class="key-block">
+                <div class="key-head">
+                    <span class="sec-title">BEARER TOKEN (EML_REMOTE_API_TOKEN)</span>
+                    <span class="mono dim">IN-MEMORY ONLY</span>
+                </div>
+                <div class="key-input-row">
+                    <input type="password" id="remoteBearerInput" autocomplete="off" spellcheck="false" placeholder="Enter server EML_REMOTE_API_TOKEN (>= 24 characters)">
+                </div>
+            </div>
+
+            <div class="error-bar mono" id="remoteAuthError" role="alert" hidden></div>
+
+            <div class="note-line mono">
+                Token is held strictly in volatile JavaScript closure memory for this browser tab and is never written to localStorage, sessionStorage, IndexedDB, or cookies. Reloading or closing the tab clears the token immediately.
+            </div>
+        </div>
+        <div class="modal-foot">
+            <button type="button" class="btn btn-danger" id="clearRemoteTokenBtn" disabled>CLEAR TOKEN</button>
+            <button type="button" class="btn" id="cancelRemoteAuthBtn">CANCEL</button>
+            <button type="button" class="btn btn-accent" id="submitRemoteAuthBtn">AUTHENTICATE</button>
         </div>
     </div>
 </div>
@@ -601,7 +710,7 @@
             <span class="sec-title" id="shutdownModalTitle">CONFIRM ENGINE SHUTDOWN</span>
         </div>
         <div class="modal-body">
-            <p style="margin:0 0 8px 0;">Shut down the local <b>EML.FORENSICS</b> background server on <span class="mono">127.0.0.1:8080</span>?</p>
+            <p style="margin:0 0 8px 0;">Shut down the local <b>EML.FORENSICS</b> background server?</p>
             <div class="note-line mono">All analyzed cases, full forensic reports, and API settings remain persisted in ~/EML-Forensics-Data.</div>
         </div>
         <div class="modal-foot">
@@ -612,6 +721,6 @@
 </div>
 
 <div class="toast" id="toast" hidden></div>
-<script src="/app.js?v=3.0"></script>
+<script src="/app.js?v=4.1"></script>
 </body>
 </html>

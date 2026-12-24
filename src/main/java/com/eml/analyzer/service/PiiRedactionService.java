@@ -7,8 +7,10 @@ import com.eml.analyzer.model.AuthProtocolStatus;
 import com.eml.analyzer.model.AuthResults;
 import com.eml.analyzer.model.AuthenticationLayerSummary;
 import com.eml.analyzer.model.AuthenticationLayerSummary.MtaReportedLayer;
+import com.eml.analyzer.model.CoverageCheckItem;
 import com.eml.analyzer.model.DmarcEvaluationResult;
 import com.eml.analyzer.model.LookupProvenance;
+import com.eml.analyzer.model.ProviderDisagreement;
 import com.eml.analyzer.model.EvidenceCorrelation;
 import com.eml.analyzer.model.Finding;
 import com.eml.analyzer.model.ForensicTimelineEvent;
@@ -112,16 +114,41 @@ public class PiiRedactionService {
             List<ScoreContribution> bds = new ArrayList<>();
             if (ra.scoreBreakdown() != null) {
                 for (ScoreContribution sc : ra.scoreBreakdown()) {
+                    List<String> relIds = sc.relatedFindingIds() != null
+                            ? sc.relatedFindingIds().stream().map(id -> redactText(id, ctx)).toList()
+                            : List.of();
                     bds.add(new ScoreContribution(
                             redactText(sc.findingId(), ctx),
                             sc.category(),
+                            sc.severity(),
                             redactText(sc.title(), ctx),
                             sc.rawWeight(),
                             sc.appliedWeight(),
+                            sc.diminishingFactor(),
+                            sc.duplicateSuppressed(),
+                            redactText(sc.duplicateOfFindingId(), ctx),
+                            relIds,
                             redactText(sc.adjustmentNote(), ctx)
                     ));
                 }
             }
+            List<String> drivers = ra.primaryScoreDrivers() != null
+                    ? ra.primaryScoreDrivers().stream().map(d -> redactText(d, ctx)).toList()
+                    : List.of();
+            List<CoverageCheckItem> covChecks = new ArrayList<>();
+            if (ra.coverageChecks() != null) {
+                for (CoverageCheckItem ci : ra.coverageChecks()) {
+                    covChecks.add(new CoverageCheckItem(
+                            ci.areaId(), ci.areaName(), ci.state(), ci.weight(), redactText(ci.detail(), ctx)
+                    ));
+                }
+            }
+            List<String> inc = ra.incompleteChecks() != null
+                    ? ra.incompleteChecks().stream().map(s -> redactText(s, ctx)).toList()
+                    : List.of();
+            List<String> hints = ra.assessmentImprovementHints() != null
+                    ? ra.assessmentImprovementHints().stream().map(s -> redactText(s, ctx)).toList()
+                    : List.of();
             redactedRa = new RiskAssessment(
                     ra.riskScore(),
                     ra.riskLevel(),
@@ -130,13 +157,22 @@ public class PiiRedactionService {
                     redactText(ra.confidenceRationale(), ctx),
                     ra.automatedVerdict(),
                     redactText(ra.executiveSummary(), ctx),
+                    ra.initialCategoryScores(),
                     ra.categoryScores(),
                     bds,
+                    ra.correlationBonus(),
+                    ra.suppressedDuplicateCount(),
+                    ra.verdictThresholds(),
+                    drivers,
                     ra.coverage(),
                     ra.coverageScore(),
                     ra.completedChecks(),
                     ra.totalIntendedChecks(),
-                    redactText(ra.coverageRationale(), ctx)
+                    redactText(ra.coverageRationale(), ctx),
+                    covChecks,
+                    inc,
+                    hints,
+                    ra.metricDefinitions()
             );
         }
 
@@ -149,6 +185,9 @@ public class PiiRedactionService {
                 }
                 List<String> rel = f.relatedIndicators() != null
                         ? f.relatedIndicators().stream().map(x -> redactText(x, ctx)).toList()
+                        : List.of();
+                List<String> relIds = f.relatedFindingIds() != null
+                        ? f.relatedFindingIds().stream().map(x -> redactText(x, ctx)).toList()
                         : List.of();
                 redactedFindings.add(new Finding(
                         redactText(f.id(), ctx),
@@ -164,7 +203,12 @@ public class PiiRedactionService {
                         rel,
                         f.mitreTechniques(),
                         f.baseWeight(),
-                        f.matchedLines()
+                        f.matchedLines(),
+                        f.duplicateSuppressed(),
+                        redactText(f.duplicateOfFindingId(), ctx),
+                        redactText(f.deduplicationReason(), ctx),
+                        relIds,
+                        f.correlationIds()
                 ));
             }
         }
@@ -175,13 +219,22 @@ public class PiiRedactionService {
                 List<String> fids = c.findingIds() != null
                         ? c.findingIds().stream().map(id -> redactText(id, ctx)).toList()
                         : List.of();
+                List<String> sharedIocs = c.sharedIocs() != null
+                        ? c.sharedIocs().stream().map(ioc -> redactText(ioc, ctx)).toList()
+                        : List.of();
+                List<String> supEv = c.supportingEvidence() != null
+                        ? c.supportingEvidence().stream().map(se -> redactText(se, ctx)).toList()
+                        : List.of();
                 redactedCorrs.add(new EvidenceCorrelation(
                         c.correlationId(),
+                        c.correlationGroup(),
                         c.patternName(),
                         c.severity(),
                         c.independentSignalCount(),
                         fids,
                         c.categoriesInvolved(),
+                        sharedIocs,
+                        supEv,
                         redactText(c.analystExplanation(), ctx),
                         redactText(c.confidenceNote(), ctx)
                 ));
@@ -316,17 +369,41 @@ public class PiiRedactionService {
         List<LookupProvenance> redactedLookups = new ArrayList<>();
         if (r.externalLookups() != null) {
             for (LookupProvenance lp : r.externalLookups()) {
+                Map<String, String> meta = new LinkedHashMap<>();
+                if (lp.sourceMetadata() != null) {
+                    lp.sourceMetadata().forEach((k, v) -> meta.put(k, redactText(v, ctx)));
+                }
                 redactedLookups.add(new LookupProvenance(
                         lp.lookupType(),
+                        lp.iocType(),
                         redactText(lp.queriedValue(), ctx),
                         lp.dataSource(),
                         lp.lookupTimestamp(),
                         lp.resultState(),
+                        lp.standardizedVerdict(),
                         redactText(lp.returnedResult(), ctx),
+                        lp.providerScore(),
                         lp.freshnessSeconds(),
                         lp.ttlSeconds(),
                         redactText(lp.failureDetail(), ctx),
-                        lp.cached()
+                        lp.cached(),
+                        lp.stale(),
+                        meta
+                ));
+            }
+        }
+
+        List<ProviderDisagreement> redactedDisagreements = new ArrayList<>();
+        if (r.intelDisagreements() != null) {
+            for (ProviderDisagreement pd : r.intelDisagreements()) {
+                redactedDisagreements.add(new ProviderDisagreement(
+                        pd.iocType(),
+                        redactText(pd.iocValue(), ctx),
+                        pd.conflictType(),
+                        pd.adverseProviderSummaries().stream().map(s -> redactText(s, ctx)).toList(),
+                        pd.cleanProviderSummaries().stream().map(s -> redactText(s, ctx)).toList(),
+                        pd.unverifiedOrUnknownSummaries().stream().map(s -> redactText(s, ctx)).toList(),
+                        redactText(pd.analyticalGuidance(), ctx)
                 ));
             }
         }
@@ -345,7 +422,7 @@ public class PiiRedactionService {
                 r.multipartSimilarity(), r.htmlFindings(), redactedHtmlPreview,
                 r.fakeReplyThread(), r.vtEnabled(), r.abuseIpDbEnabled(),
                 redactedHeaders, redactedRawLines, "", "", "", "", redactedLookups,
-                r.evidenceId(), r.evidenceIntegrity()
+                r.evidenceId(), r.evidenceIntegrity(), redactedDisagreements
         );
 
         String markdown = exportService.generateMarkdown(draft);
@@ -368,7 +445,7 @@ public class PiiRedactionService {
                 draft.multipartSimilarity(), draft.htmlFindings(), draft.htmlBodyPreview(),
                 draft.fakeReplyThread(), draft.vtEnabled(), draft.abuseIpDbEnabled(),
                 draft.allHeaders(), draft.rawHeaderLines(), markdown, stix, yara, postfix, draft.externalLookups(),
-                draft.evidenceId(), draft.evidenceIntegrity()
+                draft.evidenceId(), draft.evidenceIntegrity(), draft.intelDisagreements()
         );
     }
 
@@ -573,13 +650,19 @@ public class PiiRedactionService {
             );
             return new IpEnrichment(
                     REDACTED_INTERNAL_IP, ip.version(), true, REDACTED_INTERNAL_HOST,
-                    ip.country(), ip.countryCode(), ip.city(), ip.asn(), ip.isp(), ip.cached(), sh, vt, ab
+                    ip.country(), ip.countryCode(), ip.city(), ip.asn(), ip.isp(), ip.cached(), sh, vt, ab,
+                    ip.ptrLookupStatus(), redactText(ip.ptrFailureDetail(), ctx),
+                    ip.geoLookupStatus(), redactText(ip.geoFailureDetail(), ctx),
+                    ip.lookupTimestamp(), ip.cacheTtlSeconds()
             );
         }
         return new IpEnrichment(
                 ip.ip(), ip.version(), false, redactText(ip.ptrRecord(), ctx),
                 ip.country(), ip.countryCode(), ip.city(), ip.asn(), ip.isp(), ip.cached(),
-                ip.spamhaus(), ip.virusTotal(), ip.abuseIpDb()
+                ip.spamhaus(), ip.virusTotal(), ip.abuseIpDb(),
+                ip.ptrLookupStatus(), redactText(ip.ptrFailureDetail(), ctx),
+                ip.geoLookupStatus(), redactText(ip.geoFailureDetail(), ctx),
+                ip.lookupTimestamp(), ip.cacheTtlSeconds()
         );
     }
 

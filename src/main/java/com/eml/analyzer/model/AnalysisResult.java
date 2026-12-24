@@ -58,8 +58,85 @@ public record AnalysisResult(
         String postfixRules,
         List<LookupProvenance> externalLookups,
         String evidenceId,
-        EvidenceIntegritySummary evidenceIntegrity
+        EvidenceIntegritySummary evidenceIntegrity,
+        List<ProviderDisagreement> intelDisagreements
 ) {
+    public AnalysisResult {
+        externalLookups = externalLookups != null ? List.copyOf(externalLookups) : List.of();
+        intelDisagreements = intelDisagreements != null ? List.copyOf(intelDisagreements) : List.of();
+    }
+
+    public AnalysisResult(
+            String caseId,
+            String sourceName,
+            String sha256,
+            String analyzedAt,
+            long processingTimeMs,
+            boolean airGapped,
+            boolean piiRedacted,
+            String subject,
+            String to,
+            String date,
+            String messageId,
+            String xMailer,
+            AddressInfo from,
+            AddressInfo returnPath,
+            AddressInfo replyTo,
+            boolean hasDomainMismatch,
+            List<DomainMismatchWarning> domainWarnings,
+            RiskAssessment riskAssessment,
+            int riskScore,
+            String riskLevel,
+            Map<String, Integer> categoryScores,
+            String socVerdict,
+            List<MitreTechnique> mitreTechniques,
+            List<Finding> findings,
+            List<EvidenceCorrelation> correlations,
+            List<ForensicTimelineEvent> timeline,
+            IocGraphData iocGraph,
+            List<ReceivedHop> receivedHops,
+            List<IpEntry> orderedIpAddresses,
+            AuthResults authenticationResults,
+            List<DkimVerificationResult> dkimVerifications,
+            ArcValidationResult arcValidation,
+            LiveDnsReport liveDns,
+            List<RdapDomainInfo> rdapChecks,
+            List<ExtractedLink> extractedLinks,
+            List<TrackingPixel> trackingPixels,
+            List<QrCodeFinding> qrCodeFindings,
+            List<AttachmentInfo> attachments,
+            MimeNode mimeTree,
+            boolean multipartMismatch,
+            Double multipartSimilarity,
+            List<HtmlObfuscationFinding> htmlFindings,
+            String htmlBodyPreview,
+            boolean fakeReplyThread,
+            boolean vtEnabled,
+            boolean abuseIpDbEnabled,
+            List<HeaderEntry> allHeaders,
+            List<String> rawHeaderLines,
+            String markdownReport,
+            String stixBundleJson,
+            String yaraRule,
+            String postfixRules,
+            List<LookupProvenance> externalLookups,
+            String evidenceId,
+            EvidenceIntegritySummary evidenceIntegrity
+    ) {
+        this(
+                caseId, sourceName, sha256, analyzedAt, processingTimeMs, airGapped, piiRedacted,
+                subject, to, date, messageId, xMailer, from, returnPath, replyTo,
+                hasDomainMismatch, domainWarnings, riskAssessment, riskScore, riskLevel,
+                categoryScores, socVerdict, mitreTechniques, findings, correlations,
+                timeline, iocGraph, receivedHops, orderedIpAddresses, authenticationResults,
+                dkimVerifications, arcValidation, liveDns, rdapChecks, extractedLinks,
+                trackingPixels, qrCodeFindings, attachments, mimeTree, multipartMismatch,
+                multipartSimilarity, htmlFindings, htmlBodyPreview, fakeReplyThread,
+                vtEnabled, abuseIpDbEnabled, allHeaders, rawHeaderLines,
+                markdownReport, stixBundleJson, yaraRule, postfixRules, externalLookups,
+                evidenceId, evidenceIntegrity, List.of()
+        );
+    }
     public AnalysisResult(
             String caseId,
             String sourceName,
@@ -126,7 +203,7 @@ public record AnalysisResult(
                 multipartSimilarity, htmlFindings, htmlBodyPreview, fakeReplyThread,
                 vtEnabled, abuseIpDbEnabled, allHeaders, rawHeaderLines,
                 markdownReport, stixBundleJson, yaraRule, postfixRules, externalLookups,
-                null, null
+                null, null, List.of()
         );
     }
 
@@ -195,7 +272,7 @@ public record AnalysisResult(
                 multipartSimilarity, htmlFindings, htmlBodyPreview, fakeReplyThread,
                 vtEnabled, abuseIpDbEnabled, allHeaders, rawHeaderLines,
                 markdownReport, stixBundleJson, yaraRule, postfixRules, List.of(),
-                null, null
+                null, null, List.of()
         );
     }
 }

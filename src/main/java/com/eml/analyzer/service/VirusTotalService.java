@@ -28,6 +28,7 @@ import java.util.Deque;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 @Service
 public class VirusTotalService {
@@ -38,6 +39,7 @@ public class VirusTotalService {
     private static final long WINDOW_MS = 60_000L;
     private static final int MAX_CACHE_ENTRIES = 1_024;
     public static final long CACHE_TTL_MS = 300_000L;
+    public static final long STALE_WINDOW_MS = 3_600_000L;
 
     public record RawHttpReply(int statusCode, String body) {}
 
@@ -46,13 +48,19 @@ public class VirusTotalService {
         RawHttpReply get(String apiUrl, String apiKey) throws Exception;
     }
 
-    private record CachedItem(VirusTotalResult result, long expiresAtMillis) {}
+    private record CachedItem(
+            VirusTotalResult result,
+            long fetchedAtMillis,
+            long freshUntilMillis,
+            long staleUntilMillis
+    ) {}
 
     private final String staticApiKey;
     private final LocalConfigService configService;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
     private final VtTransport transport;
+    private final LongSupplier clockMillis;
     private final Map<String, CachedItem> cache = new ConcurrentHashMap<>();
     private final Deque<Long> requestTimestamps = new ArrayDeque<>();
     private volatile String lastObservedKey = "";
@@ -67,13 +75,23 @@ public class VirusTotalService {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         this.transport = this::defaultHttpGet;
+        this.clockMillis = System::currentTimeMillis;
     }
 
     public VirusTotalService(String apiKey, ObjectMapper objectMapper) {
-        this(apiKey, objectMapper, null);
+        this(apiKey, objectMapper, null, System::currentTimeMillis);
     }
 
     public VirusTotalService(String apiKey, ObjectMapper objectMapper, VtTransport customTransport) {
+        this(apiKey, objectMapper, customTransport, System::currentTimeMillis);
+    }
+
+    public VirusTotalService(
+            String apiKey,
+            ObjectMapper objectMapper,
+            VtTransport customTransport,
+            LongSupplier clockMillis
+    ) {
         this.configService = null;
         this.staticApiKey = apiKey != null ? apiKey.trim() : "";
         this.objectMapper = objectMapper;
@@ -84,6 +102,7 @@ public class VirusTotalService {
                         .build()
                 : null;
         this.transport = customTransport != null ? customTransport : this::defaultHttpGet;
+        this.clockMillis = clockMillis != null ? clockMillis : System::currentTimeMillis;
     }
 
     private RawHttpReply defaultHttpGet(String apiUrl, String activeKey) throws Exception {
@@ -135,19 +154,31 @@ public class VirusTotalService {
         }
 
         String cacheKey = "ip:" + ip;
-        VirusTotalResult cached = getValidCached(cacheKey);
-        if (cached != null) return cached;
+        long now = clockMillis.getAsLong();
+        CachedItem item = cache.get(cacheKey);
+        if (item != null) {
+            if (now < item.freshUntilMillis()) {
+                return item.result().asCachedHit((item.freshUntilMillis() - now) / 1000L);
+            }
+            if (now >= item.staleUntilMillis()) {
+                cache.remove(cacheKey, item);
+                item = null;
+            }
+        }
 
         if (!tryAcquireRateSlot()) {
-            return VirusTotalResult.skipped("ip", ip, LookupStatus.RATE_LIMITED, "Free-tier rate limit (4 req/min) reached");
+            String reason = "Free-tier rate limit (4 req/min) reached";
+            if (item != null) {
+                return item.result().asStaleFallback(Math.max(1L, (now - item.fetchedAtMillis()) / 1000L), reason);
+            }
+            return VirusTotalResult.skipped("ip", ip, LookupStatus.RATE_LIMITED, reason);
         }
 
         String encodedIp = URLEncoder.encode(ip.trim(), StandardCharsets.UTF_8);
         VirusTotalResult result = executeLookup(activeKey, "ip", ip,
                 "https://www.virustotal.com/api/v3/ip_addresses/" + encodedIp,
                 "https://www.virustotal.com/gui/ip-address/" + encodedIp);
-        cacheIfDefinitive(cacheKey, result);
-        return result;
+        return resolvePostLookup(cacheKey, item, result, clockMillis.getAsLong());
     }
 
     public VirusTotalResult checkFileHash(String sha256, boolean airGapped) {
@@ -159,42 +190,54 @@ public class VirusTotalService {
         }
 
         String cacheKey = "file:" + sha256.toLowerCase();
-        VirusTotalResult cached = getValidCached(cacheKey);
-        if (cached != null) return cached;
+        long now = clockMillis.getAsLong();
+        CachedItem item = cache.get(cacheKey);
+        if (item != null) {
+            if (now < item.freshUntilMillis()) {
+                return item.result().asCachedHit((item.freshUntilMillis() - now) / 1000L);
+            }
+            if (now >= item.staleUntilMillis()) {
+                cache.remove(cacheKey, item);
+                item = null;
+            }
+        }
 
         if (!tryAcquireRateSlot()) {
-            return VirusTotalResult.skipped("file", sha256, LookupStatus.RATE_LIMITED, "Free-tier rate limit (4 req/min) reached");
+            String reason = "Free-tier rate limit (4 req/min) reached";
+            if (item != null) {
+                return item.result().asStaleFallback(Math.max(1L, (now - item.fetchedAtMillis()) / 1000L), reason);
+            }
+            return VirusTotalResult.skipped("file", sha256, LookupStatus.RATE_LIMITED, reason);
         }
 
         VirusTotalResult result = executeLookup(activeKey, "file", sha256,
                 "https://www.virustotal.com/api/v3/files/" + sha256,
                 "https://www.virustotal.com/gui/file/" + sha256);
-        cacheIfDefinitive(cacheKey, result);
-        return result;
+        return resolvePostLookup(cacheKey, item, result, clockMillis.getAsLong());
     }
 
-    private VirusTotalResult getValidCached(String key) {
-        CachedItem item = cache.get(key);
-        if (item == null) return null;
-        long now = System.currentTimeMillis();
-        if (now >= item.expiresAtMillis()) {
-            cache.remove(key, item);
-            return null;
-        }
-        long remainingSec = (item.expiresAtMillis() - now) / 1000L;
-        return item.result().asCachedHit(remainingSec);
-    }
-
-    private void cacheIfDefinitive(String key, VirusTotalResult res) {
-        // Never cache transient errors, timeouts, or rate-limited responses
-        if (res != null && res.lookupStatus().isCompletedTelemetry()) {
+    private VirusTotalResult resolvePostLookup(String key, CachedItem priorItem, VirusTotalResult liveResult, long now) {
+        if (liveResult != null && liveResult.lookupStatus().isCompletedTelemetry()) {
             if (cache.size() >= MAX_CACHE_ENTRIES) cache.clear();
-            cache.put(key, new CachedItem(res, System.currentTimeMillis() + CACHE_TTL_MS));
+            cache.put(key, new CachedItem(liveResult, now, now + CACHE_TTL_MS, now + STALE_WINDOW_MS));
+            return liveResult;
         }
+        if (priorItem != null && now < priorItem.staleUntilMillis() && isTransientOutage(liveResult)) {
+            long ageSec = Math.max(1L, (now - priorItem.fetchedAtMillis()) / 1000L);
+            return priorItem.result().asStaleFallback(ageSec, liveResult.error());
+        }
+        return liveResult;
+    }
+
+    private static boolean isTransientOutage(VirusTotalResult res) {
+        if (res == null || res.lookupStatus() == null) return false;
+        return res.lookupStatus() == LookupStatus.TIMEOUT
+                || res.lookupStatus() == LookupStatus.LOOKUP_FAILED
+                || res.lookupStatus() == LookupStatus.RATE_LIMITED;
     }
 
     private VirusTotalResult executeLookup(String activeKey, String type, String target, String apiUrl, String guiUrl) {
-        String ts = DateTimeFormatter.ISO_INSTANT.format(Instant.now());
+        String ts = DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(clockMillis.getAsLong()));
         long ttlSec = CACHE_TTL_MS / 1000L;
         try {
             RawHttpReply response = transport.get(apiUrl, activeKey);
@@ -238,7 +281,7 @@ public class VirusTotalService {
     }
 
     private synchronized boolean tryAcquireRateSlot() {
-        long now = System.currentTimeMillis();
+        long now = clockMillis.getAsLong();
         while (!requestTimestamps.isEmpty() && now - requestTimestamps.peekFirst() >= WINDOW_MS) {
             requestTimestamps.pollFirst();
         }

@@ -607,7 +607,8 @@ public class CaseManagementService {
                 saved.markdownReport(), saved.stixBundleJson(), saved.yaraRule(), saved.postfixRules(),
                 saved.externalLookups(),
                 ev.evidenceId(),
-                refreshed
+                refreshed,
+                saved.intelDisagreements()
         );
     }
 

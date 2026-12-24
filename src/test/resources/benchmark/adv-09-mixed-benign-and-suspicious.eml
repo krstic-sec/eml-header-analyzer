@@ -1,0 +1,14 @@
+Return-Path: <bounce@mailer.thirdparty-esp.example>
+Received: from esp55.mailer.thirdparty-esp.example ([93.184.216.55]) by mx01.recipient-org.example with ESMTPS id A209; Fri, 19 Dec 2026 15:15:00 +0000
+Authentication-Results: mx01.recipient-org.example; spf=pass smtp.mailfrom=bounce@mailer.thirdparty-esp.example; dkim=pass header.d=mailer.thirdparty-esp.example; dmarc=fail header.from=strict-bank.example
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=mailer.thirdparty-esp.example; s=bench2026; h=from:to:subject:date:message-id; bh=ynQ4bln59CjWd62bdJhOJzl0MaW3zX/wnG1nw/NhOgw=; b=M9TQSlRew+/L3v1++3S0KSdrrbTGDmkRgWwDFCJI1K7jEKpErMV4UucCtHKN03b203XbJ+2BeAf3S8wvzrvk47L27+xDCclONIo7nwEUPNF4Yyc7U4yXQGPyWjbFLbMqainsi2IdkSWGmWhHPgZNlzxEhobxQz7PabrjvF6VJrukKQ2THSuBjxD00Pr7hjIvWIBrzEavlSfig4idc7+F3mPL9nG8q48NoGD0okzL0jBzoWWBXMGRqldjlBOVG9bKiWIbHfnItOggR5s7A94qsTJhDqBslh2gg6+m76rqFvNYAKzeAaTCl83QS7dzHBBvmSppw1pEOmR6RCHP3FMxdQ==
+From: "Strict Bank Card Desk" <cards@strict-bank.example>
+To: customer@recipient-org.example
+Subject: Corporate Card Verification Notice
+Date: Fri, 19 Dec 2026 15:14:40 +0000
+Message-ID: <20261219151440.909@mailer.thirdparty-esp.example>
+List-Unsubscribe: <mailto:unsub@mailer.thirdparty-esp.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset="UTF-8"
+
+<html><body><p>Please verify your corporate card limits using our secure portal:</p><p><a href="https://card-check.phish-stage.example/verify">https://online.strict-bank.example/cards</a></p><p><small>To unsubscribe from notifications, reply stop.</small></p></body></html>

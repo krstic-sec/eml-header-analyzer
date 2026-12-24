@@ -15,7 +15,7 @@
     <artifactId>eml-header-analyzer</artifactId>
     <version>2.0.0</version>
     <name>EML.FORENSICS</name>
-    <description>Enterprise SOC Forenzička platforma za analizu .eml fajlova</description>
+    <description>Local email forensics and phishing triage workbench built with Java 21 and Spring Boot</description>
 
     <properties>
         <java.version>21</java.version>

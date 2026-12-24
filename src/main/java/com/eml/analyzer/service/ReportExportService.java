@@ -6,6 +6,7 @@ import com.eml.analyzer.model.ArcValidationResult;
 import com.eml.analyzer.model.AttachmentInfo;
 import com.eml.analyzer.model.AuditChainStatus;
 import com.eml.analyzer.model.AuthProtocolStatus;
+import com.eml.analyzer.model.CoverageCheckItem;
 import com.eml.analyzer.model.DkimVerificationResult;
 import com.eml.analyzer.model.DmarcEvaluationResult;
 import com.eml.analyzer.model.EvidenceCorrelation;
@@ -19,9 +20,12 @@ import com.eml.analyzer.model.IpEntry;
 import com.eml.analyzer.model.LiveDnsReport;
 import com.eml.analyzer.model.LookupProvenance;
 import com.eml.analyzer.model.MitreTechnique;
+import com.eml.analyzer.model.ProviderDisagreement;
 import com.eml.analyzer.model.RdapDomainInfo;
 import com.eml.analyzer.model.ReceivedHop;
 import com.eml.analyzer.model.ReportIntegrityManifest;
+import com.eml.analyzer.model.RiskAssessment;
+import com.eml.analyzer.model.RiskAssessment.ScoreContribution;
 import com.eml.analyzer.security.FilenameSanitizer;
 import com.eml.analyzer.util.ApplicationVersion;
 import com.eml.analyzer.util.CustodyHashChain;
@@ -114,31 +118,110 @@ public class ReportExportService {
                 + (ev.lastAuditVerifiedAtUtc() != null ? " (verified at " + ev.lastAuditVerifiedAtUtc() + ")" : "");
         md.append("| **Original Evidence Integrity Status** | **`").append(escapeInline(integrityVal)).append("`** |\n");
         md.append("| **Audit-Chain Verification Status** | **`").append(escapeInline(auditVal)).append("`** |\n");
+        String cocRef = ev.custodyEventCount() > 0
+                ? (ev.custodyEventCount() + " event(s)" + (ev.latestCustodyEventHash() != null ? " · head SHA-256: " + ev.latestCustodyEventHash() : ""))
+                : "—";
+        md.append("| **Chain of Custody Reference** | `").append(escapeInline(cocRef)).append("` |\n");
         md.append("| **Application Version** | `").append(escapeInline(nonNull(ev.applicationVersion()))).append("` |\n");
         md.append("| **Report Generation Timestamp (UTC)** | `").append(escapeInline(effectiveReportTs)).append("` |\n");
 
-        md.append("\n## 2. Case & Threat Assessment Metadata (Derived Analysis)\n\n");
+        RiskAssessment ra = result.riskAssessment();
+        md.append("\n## 2. Assessment Summary — Risk, Confidence & Coverage (Derived Analysis)\n\n");
         md.append("| Field | Value |\n| :--- | :--- |\n");
         md.append("| **Case ID** | `").append(escapeInline(nonNull(result.caseId()))).append("` |\n");
         md.append("| **Artifact** | `").append(escapeInline(result.sourceName())).append("` |\n");
-        md.append("| **Risk Score** | **").append(result.riskScore()).append("/100 (").append(result.riskLevel()).append(")** |\n");
-        md.append("| **Evidence Confidence** | **").append(result.riskAssessment().confidence()).append(" (").append(result.riskAssessment().confidenceScore()).append("%)** |\n");
-        md.append("| **Analysis Coverage** | **").append(nonNull(result.riskAssessment().coverage())).append(" (").append(result.riskAssessment().coverageScore()).append("% — ")
-                .append(result.riskAssessment().completedChecks()).append("/").append(result.riskAssessment().totalIntendedChecks()).append(" domains)** |\n");
-        md.append("| **Automated Verdict** | `").append(result.riskAssessment().automatedVerdict()).append("` _(requires human analyst confirmation)_ |\n");
+        md.append("| **Overall Risk Score** | **").append(result.riskScore()).append("/100 (").append(result.riskLevel()).append(")** |\n");
+        md.append("| **Confidence Score** | **").append(ra.confidence()).append(" (").append(ra.confidenceScore()).append("%)** — ").append(escapeTable(ra.confidenceRationale())).append(" |\n");
+        md.append("| **Coverage Score** | **").append(nonNull(ra.coverage())).append(" (").append(ra.coverageScore()).append("% — ")
+                .append(ra.completedChecks()).append("/").append(ra.totalIntendedChecks()).append(" applicable areas)** |\n");
+        md.append("| **Final Automated Verdict** | `").append(ra.automatedVerdict()).append("` _(requires human analyst confirmation)_ |\n");
         md.append("| **Analysis Mode** | `").append(result.airGapped() ? "AIR-GAPPED (STATIC ONLY)" : "ONLINE ENRICHMENT").append("` |\n");
         md.append("| **PII Redaction** | `").append(result.piiRedacted() ? "ON (RECIPIENT & INTERNAL INFRA REDACTED)" : "OFF").append("` |\n");
         md.append("| **Analyzed At** | `").append(escapeInline(result.analyzedAt())).append("` (").append(result.processingTimeMs()).append(" ms) |\n");
         md.append("| **Recipient (To)** | `").append(escapeInline(nonNull(result.to()))).append("` |\n");
         md.append("| **Subject** | ").append(escapeTable(result.subject())).append(" |\n");
 
+        if (ra.metricDefinitions() != null && !ra.metricDefinitions().isEmpty()) {
+            md.append("\n### Analytical Metric Definitions\n\n");
+            ra.metricDefinitions().forEach((k, v) ->
+                    md.append("- **").append(escapeMd(k)).append(":** ").append(escapeMd(v)).append("\n"));
+        }
+
+        if (ra.primaryScoreDrivers() != null && !ra.primaryScoreDrivers().isEmpty()) {
+            md.append("\n### Primary Assessment Drivers\n\n");
+            for (String driver : ra.primaryScoreDrivers()) {
+                md.append("- ").append(escapeMd(driver)).append("\n");
+            }
+        }
+
+        if (ra.assessmentImprovementHints() != null && !ra.assessmentImprovementHints().isEmpty()) {
+            md.append("\n### Recommended Evidence to Improve Assessment\n\n");
+            for (String hint : ra.assessmentImprovementHints()) {
+                md.append("- ").append(escapeMd(hint)).append("\n");
+            }
+        }
+
+        md.append("\n## 3. Six-Category Risk Breakdown & Explainable Scoring\n\n");
+        md.append("| Category | Initial Raw Score | Final Applied Score | Contributing Signals | Category Explanation |\n");
+        md.append("| :--- | :---: | :---: | :--- | :--- |\n");
+        Map<String, Integer> initCats = ra.initialCategoryScores() != null && !ra.initialCategoryScores().isEmpty()
+                ? ra.initialCategoryScores() : result.categoryScores();
+        Map<String, Integer> finalCats = ra.categoryScores() != null && !ra.categoryScores().isEmpty()
+                ? ra.categoryScores() : result.categoryScores();
+        for (String cat : List.of("Identity", "Authentication", "Infrastructure", "Content", "Links", "Attachments")) {
+            int initVal = initCats.getOrDefault(cat, 0);
+            int finVal = finalCats.getOrDefault(cat, 0);
+            List<ScoreContribution> catContribs = ra.scoreBreakdown().stream()
+                    .filter(sc -> cat.equalsIgnoreCase(sc.category()) && sc.rawWeight() > 0)
+                    .toList();
+            String sigSummary = catContribs.isEmpty()
+                    ? "—"
+                    : catContribs.stream()
+                            .map(sc -> sc.duplicateSuppressed()
+                                    ? ("`" + sc.findingId() + "` (0, dup of `" + sc.duplicateOfFindingId() + "`)")
+                                    : ("`" + sc.findingId() + "` (+" + sc.appliedWeight() + ")"))
+                            .collect(Collectors.joining(", "));
+            String catExp = catContribs.isEmpty()
+                    ? "No positive suspicious indicators observed in " + cat + "."
+                    : (finVal < initVal
+                            ? "Diminishing returns / duplicate suppression adjusted raw " + initVal + " -> applied " + finVal + "."
+                            : "Primary indicator applied at 100% category weight.");
+            md.append("| **").append(cat).append("** | `").append(initVal).append("` | **`").append(finVal)
+                    .append("`** | ").append(sigSummary).append(" | ").append(escapeTable(catExp)).append(" |\n");
+        }
+        md.append("\n- **Multi-Category Correlation Bonus:** `+").append(ra.correlationBonus())
+                .append("` | **Suppressed Duplicate Findings:** `").append(ra.suppressedDuplicateCount())
+                .append("` | **Verdict Thresholds:** `LOW 0-24`, `MEDIUM 25-49`, `HIGH 50-74`, `CRITICAL 75-100`\n");
+
         if (!result.correlations().isEmpty()) {
-            md.append("\n## 3. Evidence Correlations\n\n");
+            md.append("\n## 4. Correlated Findings\n\n");
             for (EvidenceCorrelation c : result.correlations()) {
-                md.append("- **[").append(c.severity()).append("] ").append(c.patternName()).append("** (")
-                        .append(c.independentSignalCount()).append(" independent categories: `")
-                        .append(String.join(", ", c.categoriesInvolved())).append("`): ")
-                        .append(c.analystExplanation()).append(" _").append(c.confidenceNote()).append("_\n");
+                String grp = c.correlationGroup() != null ? (" · `" + c.correlationGroup() + "`") : "";
+                md.append("- **[").append(c.severity()).append("] `").append(escapeInline(c.correlationId())).append("`")
+                        .append(grp).append(" — ").append(escapeMd(c.patternName())).append("** (")
+                        .append(c.independentSignalCount()).append(" categories: `")
+                        .append(String.join(", ", c.categoriesInvolved())).append("`)\n");
+                md.append("  - **Related Findings:** `").append(escapeInline(String.join(", ", c.findingIds()))).append("`\n");
+                if (c.sharedIocs() != null && !c.sharedIocs().isEmpty()) {
+                    md.append("  - **Shared / Correlated IOCs:** `").append(escapeInline(String.join("`, `", c.sharedIocs()))).append("`\n");
+                }
+                if (c.supportingEvidence() != null && !c.supportingEvidence().isEmpty()) {
+                    md.append("  - **Supporting Evidence:** ").append(escapeMd(String.join(" ; ", c.supportingEvidence()))).append("\n");
+                }
+                md.append("  - **Explanation:** ").append(escapeMd(c.analystExplanation())).append(" _").append(escapeMd(c.confidenceNote())).append("_\n");
+            }
+        }
+
+        if (ra.coverageChecks() != null && !ra.coverageChecks().isEmpty()) {
+            md.append("\n## 5. Analysis Coverage Matrix\n\n");
+            md.append("| Analysis Area | Status | Weight | Execution Detail |\n");
+            md.append("| :--- | :---: | :---: | :--- |\n");
+            for (CoverageCheckItem ci : ra.coverageChecks()) {
+                String wt = ci.state().name().equals("NOT_APPLICABLE") ? "—" : String.valueOf(ci.weight());
+                md.append("| **").append(escapeTable(ci.areaName())).append("** (`").append(escapeInline(ci.areaId())).append("`)")
+                        .append(" | `").append(ci.state().name()).append("`")
+                        .append(" | `").append(wt).append("`")
+                        .append(" | ").append(escapeTable(ci.detail())).append(" |\n");
             }
         }
 
@@ -149,14 +232,29 @@ public class ReportExportService {
             }
         }
 
+        Map<String, ScoreContribution> contribById = new LinkedHashMap<>();
+        for (ScoreContribution sc : ra.scoreBreakdown()) {
+            contribById.put(sc.findingId(), sc);
+        }
+
         md.append("\n## Standardized Findings (Analysis Findings)\n\n");
         if (result.findings().isEmpty()) {
             md.append("- No anomalous findings detected.\n");
         } else {
-            md.append("| ID | Category | Severity | Confidence | Finding | Remediation |\n| :--- | :--- | :---: | :---: | :--- | :--- |\n");
+            md.append("| ID | Category | Severity | Score | Related / Dedup | Finding | Remediation |\n| :--- | :--- | :---: | :---: | :--- | :--- | :--- |\n");
             for (Finding f : result.findings()) {
-                md.append("| `").append(f.id()).append("` | `").append(f.category()).append("` | **").append(f.severity())
-                        .append("** | `").append(f.confidence()).append("` | ").append(escapeTable(f.title()))
+                ScoreContribution sc = contribById.get(f.id());
+                String scoreCell = f.duplicateSuppressed()
+                        ? "0 (SUPPRESSED)"
+                        : (sc != null && sc.appliedWeight() > 0 ? ("+" + sc.appliedWeight() + "/" + f.baseWeight()) : "0");
+                String relCell = f.duplicateSuppressed()
+                        ? ("Dup of `" + escapeInline(nonNull(f.duplicateOfFindingId())) + "`")
+                        : ((f.relatedFindingIds() != null && !f.relatedFindingIds().isEmpty())
+                                ? ("`" + escapeInline(String.join(", ", f.relatedFindingIds())) + "`")
+                                : "—");
+                md.append("| `").append(escapeInline(f.id())).append("` | `").append(f.category()).append("` | **").append(f.severity())
+                        .append("** | `").append(scoreCell).append("` | ").append(relCell)
+                        .append(" | ").append(escapeTable(f.title()))
                         .append(" | ").append(escapeTable(f.recommendation())).append(" |\n");
             }
         }
@@ -269,21 +367,46 @@ public class ReportExportService {
             md.append("- **ATTACHMENT (`").append(escapeInline(a.filename().replace("\u202E", "[U+202E]"))).append("`):** `SHA-256: ").append(a.sha256()).append("` _(decoded payload digest)_ — ").append(escapeTable(a.riskNote())).append("\n");
         }
 
+        if (result.intelDisagreements() != null && !result.intelDisagreements().isEmpty()) {
+            md.append("\n## Threat-Intelligence Provider Disagreements\n\n");
+            for (ProviderDisagreement pd : result.intelDisagreements()) {
+                md.append("- **[").append(escapeMd(pd.conflictType())).append("] ").append(escapeMd(pd.iocType()))
+                        .append(" `").append(escapeInline(pd.iocValue())).append("`**\n");
+                md.append("  - **Adverse Verdicts:** ").append(escapeMd(String.join(" ; ", pd.adverseProviderSummaries()))).append("\n");
+                md.append("  - **Clean Verdicts:** ").append(escapeMd(String.join(" ; ", pd.cleanProviderSummaries()))).append("\n");
+                if (!pd.unverifiedOrUnknownSummaries().isEmpty()) {
+                    md.append("  - **Other / Unchecked:** ").append(escapeMd(String.join(" ; ", pd.unverifiedOrUnknownSummaries()))).append("\n");
+                }
+                md.append("  - **Guidance:** ").append(escapeMd(pd.analyticalGuidance())).append("\n");
+            }
+        }
+
         if (result.externalLookups() != null && !result.externalLookups().isEmpty()) {
             md.append("\n## External Lookup Provenance (Current DNS & Threat Intelligence)\n\n");
-            md.append("| Type | Queried Value | Source | State | Cached | TTL/Freshness | Result / Failure Detail |\n");
-            md.append("| :--- | :--- | :--- | :---: | :---: | :---: | :--- |\n");
+            md.append("| IOC | IOC Type | Provider | Lookup Time (UTC) | Verdict | State | Freshness / Cache | Result / Failure Detail |\n");
+            md.append("| :--- | :---: | :--- | :--- | :---: | :---: | :---: | :--- |\n");
             for (LookupProvenance lp : result.externalLookups()) {
-                String ttlStr = lp.ttlSeconds() != null ? ("TTL " + lp.ttlSeconds() + "s") : "—";
+                String freshStr;
+                if (lp.stale()) {
+                    freshStr = "STALE (age " + (lp.freshnessSeconds() != null ? lp.freshnessSeconds() + "s" : "expired") + ")";
+                } else if (lp.cached()) {
+                    freshStr = "CACHED (TTL " + (lp.ttlSeconds() != null ? lp.ttlSeconds() + "s" : "—") + ")";
+                } else if (lp.ttlSeconds() != null) {
+                    freshStr = "FRESH (TTL " + lp.ttlSeconds() + "s)";
+                } else {
+                    freshStr = "—";
+                }
+                String scorePrefix = lp.providerScore() != null ? ("[score=" + lp.providerScore() + "] ") : "";
                 String detail = lp.failureDetail() != null && !lp.failureDetail().isBlank()
-                        ? lp.returnedResult() + " (" + lp.failureDetail() + ")"
-                        : nonNull(lp.returnedResult());
-                md.append("| `").append(escapeInline(nonNull(lp.lookupType()))).append("`")
-                        .append(" | `").append(escapeInline(nonNull(lp.queriedValue()))).append("`")
+                        ? scorePrefix + nonNull(lp.returnedResult()) + " (" + lp.failureDetail() + ")"
+                        : scorePrefix + nonNull(lp.returnedResult());
+                md.append("| `").append(escapeInline(nonNull(lp.queriedValue()))).append("`")
+                        .append(" | `").append(escapeInline(nonNull(lp.iocType()))).append("`")
                         .append(" | ").append(escapeTable(lp.dataSource()))
+                        .append(" | `").append(escapeInline(nonNull(lp.lookupTimestamp()))).append("`")
+                        .append(" | **`").append(lp.standardizedVerdict() != null ? lp.standardizedVerdict().name() : "UNKNOWN").append("`**")
                         .append(" | `").append(lp.resultState() != null ? lp.resultState().name() : "UNKNOWN").append("`")
-                        .append(" | `").append(lp.cached() ? "YES" : "NO").append("`")
-                        .append(" | `").append(ttlStr).append("`")
+                        .append(" | `").append(freshStr).append("`")
                         .append(" | ").append(escapeTable(detail)).append(" |\n");
             }
         }
@@ -387,8 +510,29 @@ public class ReportExportService {
         integrityExt.put("analyzed_at", ev.analyzedAtUtc());
         integrityExt.put("evidence_integrity_status", ev.evidenceIntegrityStatus().name());
         integrityExt.put("audit_chain_status", ev.auditChainStatus().name());
+        integrityExt.put("custody_event_count", ev.custodyEventCount());
+        if (ev.latestCustodyEventHash() != null) {
+            integrityExt.put("latest_custody_event_hash", ev.latestCustodyEventHash());
+        }
         integrityExt.put("application_version", ev.applicationVersion());
         integrityExt.put("report_generated_at_utc", now);
+
+        RiskAssessment raStix = result.riskAssessment();
+        Map<String, Object> analyticalExt = new LinkedHashMap<>();
+        analyticalExt.put("risk_score", result.riskScore());
+        analyticalExt.put("risk_level", result.riskLevel());
+        if (raStix != null) {
+            analyticalExt.put("confidence", raStix.confidence());
+            analyticalExt.put("confidence_score", raStix.confidenceScore());
+            analyticalExt.put("coverage", raStix.coverage());
+            analyticalExt.put("coverage_score", raStix.coverageScore());
+            analyticalExt.put("automated_verdict", raStix.automatedVerdict());
+            analyticalExt.put("initial_category_scores", raStix.initialCategoryScores());
+            analyticalExt.put("final_category_scores", raStix.categoryScores());
+            analyticalExt.put("correlation_bonus", raStix.correlationBonus());
+            analyticalExt.put("suppressed_duplicate_count", raStix.suppressedDuplicateCount());
+        }
+        analyticalExt.put("provider_disagreement_count", result.intelDisagreements() != null ? result.intelDisagreements().size() : 0);
 
         Map<String, Object> report = new LinkedHashMap<>();
         report.put("type", "report");
@@ -403,6 +547,7 @@ public class ReportExportService {
         report.put("published", now);
         report.put("object_refs", reportRefs);
         report.put("x_eml_forensics_evidence_integrity", integrityExt);
+        report.put("x_eml_forensics_analytical_assessment", analyticalExt);
         objects.add(report);
 
         Map<String, Object> bundle = new LinkedHashMap<>();
@@ -621,7 +766,7 @@ public class ReportExportService {
                         withSummary.fakeReplyThread(), withSummary.vtEnabled(), withSummary.abuseIpDbEnabled(),
                         withSummary.allHeaders(), withSummary.rawHeaderLines(),
                         md, stix, yara, postfix, withSummary.externalLookups(),
-                        withSummary.evidenceId(), effectiveSummary
+                        withSummary.evidenceId(), effectiveSummary, withSummary.intelDisagreements()
                 );
                 try {
                     content = mapper.writeValueAsString(refreshed);
@@ -713,7 +858,8 @@ public class ReportExportService {
                 r.markdownReport(), r.stixBundleJson(), r.yaraRule(), r.postfixRules(),
                 r.externalLookups(),
                 summary.evidenceId() != null ? summary.evidenceId() : r.evidenceId(),
-                summary
+                summary,
+                r.intelDisagreements()
         );
     }
 

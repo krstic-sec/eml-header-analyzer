@@ -830,7 +830,9 @@ public class EvidenceCustodyService {
                 rec.lastIntegrityVerifiedAtUtc(),
                 rec.lastAuditChainStatus(),
                 rec.lastAuditVerifiedAtUtc(),
-                rec.applicationVersion()
+                rec.applicationVersion(),
+                rec.custodyEventCount(),
+                rec.latestCustodyEventHash()
         );
     }
 

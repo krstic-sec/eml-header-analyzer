@@ -8,6 +8,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
@@ -57,19 +58,33 @@ public class LocalApiSecurityFilter extends OncePerRequestFilter {
     private final boolean remoteEnabled;
     private final String remoteApiToken;
     private final Set<String> remoteAllowedOrigins;
+    private final int configuredServerPort;
 
+    @Autowired
     public LocalApiSecurityFilter(
             CsrfTokenService csrfTokenService,
             ObjectMapper objectMapper,
             @Value("${app.remote.enabled:false}") boolean remoteEnabled,
             @Value("${app.remote.api-token:}") String remoteApiToken,
-            @Value("${app.remote.allowed-origins:}") String remoteAllowedOriginsRaw
+            @Value("${app.remote.allowed-origins:}") String remoteAllowedOriginsRaw,
+            @Value("${server.port:8080}") int configuredServerPort
     ) {
         this.csrfTokenService = csrfTokenService;
         this.objectMapper = objectMapper;
         this.remoteEnabled = remoteEnabled;
         this.remoteApiToken = remoteApiToken != null ? remoteApiToken.trim() : "";
         this.remoteAllowedOrigins = parseOrigins(remoteAllowedOriginsRaw);
+        this.configuredServerPort = configuredServerPort;
+    }
+
+    public LocalApiSecurityFilter(
+            CsrfTokenService csrfTokenService,
+            ObjectMapper objectMapper,
+            boolean remoteEnabled,
+            String remoteApiToken,
+            String remoteAllowedOriginsRaw
+    ) {
+        this(csrfTokenService, objectMapper, remoteEnabled, remoteApiToken, remoteAllowedOriginsRaw, 8080);
     }
 
     @PostConstruct
@@ -121,6 +136,13 @@ public class LocalApiSecurityFilter extends OncePerRequestFilter {
             return;
         }
 
+        String rawUri = request.getRequestURI();
+        if (rawUri != null && rawUri.indexOf(';') >= 0) {
+            log.warn("Blocked matrix-parameterized API URI '{}' on {} from {}", rawUri, method, remoteAddr);
+            denyJson(response, HttpStatus.FORBIDDEN, "Matrix parameters are forbidden on API endpoints.");
+            return;
+        }
+
         // 2. Reject CORS preflight or cross-site Fetch Metadata on /api/**
         String secFetchSite = request.getHeader("Sec-Fetch-Site");
         if (secFetchSite != null && !secFetchSite.isBlank()) {
@@ -135,14 +157,14 @@ public class LocalApiSecurityFilter extends OncePerRequestFilter {
         // 3. Origin & Referer validation on /api/**
         String origin = request.getHeader("Origin");
         if (origin != null && !origin.isBlank()) {
-            if (!isAllowedOrigin(origin.trim())) {
+            if (!isAllowedOrigin(origin.trim(), request)) {
                 log.warn("Blocked disallowed Origin '{}' on {} {}", origin, method, path);
                 denyJson(response, HttpStatus.FORBIDDEN, "Cross-origin access is forbidden.");
                 return;
             }
         } else {
             String referer = request.getHeader("Referer");
-            if (referer != null && !referer.isBlank() && !isAllowedReferer(referer.trim())) {
+            if (referer != null && !referer.isBlank() && !isAllowedReferer(referer.trim(), request)) {
                 log.warn("Blocked disallowed Referer '{}' on {} {}", referer, method, path);
                 denyJson(response, HttpStatus.FORBIDDEN, "Cross-origin referer is forbidden.");
                 return;
@@ -158,11 +180,13 @@ public class LocalApiSecurityFilter extends OncePerRequestFilter {
         // 4. Remote profile authentication & authorization boundaries
         boolean bearerAuthenticated = false;
         if (remoteEnabled) {
-            if (path.equals("/api/shutdown") || (path.equals("/api/settings") && STATE_CHANGING_METHODS.contains(method))) {
-                if (!isLoopbackClient) {
-                    denyJson(response, HttpStatus.FORBIDDEN, "Administrative host operations are disabled for remote clients.");
-                    return;
-                }
+            boolean isAdminEndpoint = path.equals("/api/shutdown")
+                    || path.startsWith("/api/shutdown/")
+                    || path.equals("/api/settings")
+                    || path.startsWith("/api/settings/");
+            if (isAdminEndpoint && !isLoopbackClient) {
+                denyJson(response, HttpStatus.FORBIDDEN, "Administrative host operations are disabled for remote clients.");
+                return;
             }
             if (!verifyBearerToken(request.getHeader("Authorization"))) {
                 response.setHeader("WWW-Authenticate", "Bearer realm=\"EML.FORENSICS\"");
@@ -222,12 +246,9 @@ public class LocalApiSecurityFilter extends OncePerRequestFilter {
         return LOCAL_HOSTS.contains(extractedHost);
     }
 
-    private boolean isAllowedOrigin(String origin) {
+    private boolean isAllowedOrigin(String origin, HttpServletRequest request) {
         if ("null".equalsIgnoreCase(origin)) {
             return false;
-        }
-        if (remoteEnabled && remoteAllowedOrigins.contains(origin.toLowerCase(Locale.ROOT))) {
-            return true;
         }
         try {
             URI uri = URI.create(origin);
@@ -235,24 +256,117 @@ public class LocalApiSecurityFilter extends OncePerRequestFilter {
             if (!"http".equals(scheme) && !"https".equals(scheme)) {
                 return false;
             }
+            if (uri.getUserInfo() != null
+                    || uri.getRawQuery() != null
+                    || uri.getFragment() != null
+                    || (uri.getRawPath() != null && !uri.getRawPath().isEmpty())) {
+                return false;
+            }
             String host = uri.getHost();
             if (host == null) return false;
             String cleanHost = host.toLowerCase(Locale.ROOT);
-            return !remoteEnabled && LOCAL_HOSTS.contains(cleanHost);
+            int originPort = effectivePort(scheme, uri.getPort());
+            if (originPort <= 0) {
+                return false;
+            }
+
+            if (remoteEnabled) {
+                if (remoteAllowedOrigins.contains(origin.toLowerCase(Locale.ROOT))) {
+                    return true;
+                }
+                String rawHostHeader = request != null ? request.getHeader("Host") : null;
+                if (rawHostHeader != null && !rawHostHeader.isBlank()) {
+                    String reqScheme = (request.getScheme() != null && !request.getScheme().isBlank())
+                            ? request.getScheme().toLowerCase(Locale.ROOT)
+                            : "http";
+                    String reqHost = stripPort(rawHostHeader.trim()).toLowerCase(Locale.ROOT);
+                    int reqPort = extractPortFromHostHeader(rawHostHeader.trim(), reqScheme);
+                    return reqPort > 0
+                            && scheme.equals(reqScheme)
+                            && cleanHost.equals(reqHost)
+                            && originPort == reqPort;
+                }
+                return false;
+            }
+
+            if (!LOCAL_HOSTS.contains(cleanHost)) {
+                return false;
+            }
+
+            String rawHostHeader = request != null ? request.getHeader("Host") : null;
+            if (rawHostHeader != null && !rawHostHeader.isBlank()) {
+                String reqScheme = (request.getScheme() != null && !request.getScheme().isBlank())
+                        ? request.getScheme().toLowerCase(Locale.ROOT)
+                        : "http";
+                int expectedPort = extractPortFromHostHeader(rawHostHeader.trim(), reqScheme);
+                return expectedPort > 0 && originPort == expectedPort;
+            }
+
+            int reqPort = request != null ? request.getServerPort() : -1;
+            String reqScheme = (request != null && request.getScheme() != null && !request.getScheme().isBlank())
+                    ? request.getScheme().toLowerCase(Locale.ROOT)
+                    : "http";
+            int defaultSchemePort = "https".equals(reqScheme) ? 443 : 80;
+            if (reqPort > 0 && reqPort != defaultSchemePort) {
+                return originPort == reqPort;
+            }
+            int expectedPort = configuredServerPort > 0 ? configuredServerPort : defaultSchemePort;
+            return originPort == expectedPort;
         } catch (IllegalArgumentException e) {
             return false;
         }
     }
 
-    private boolean isAllowedReferer(String referer) {
+    private boolean isAllowedReferer(String referer, HttpServletRequest request) {
         try {
             URI uri = URI.create(referer);
-            if (uri.getScheme() == null || uri.getHost() == null) return false;
+            if (uri.getScheme() == null || uri.getHost() == null || uri.getUserInfo() != null) return false;
             String originPart = uri.getScheme().toLowerCase(Locale.ROOT) + "://" + uri.getHost().toLowerCase(Locale.ROOT)
                     + (uri.getPort() != -1 ? ":" + uri.getPort() : "");
-            return isAllowedOrigin(originPart);
+            return isAllowedOrigin(originPart, request);
         } catch (IllegalArgumentException e) {
             return false;
+        }
+    }
+
+    private static int effectivePort(String scheme, int port) {
+        if (port == -1) {
+            return "https".equalsIgnoreCase(scheme) ? 443 : 80;
+        }
+        return (port >= 1 && port <= 65535) ? port : -1;
+    }
+
+    private static int extractPortFromHostHeader(String hostHeader, String scheme) {
+        int defaultPort = "https".equalsIgnoreCase(scheme) ? 443 : 80;
+        if (hostHeader == null || hostHeader.isBlank()) {
+            return defaultPort;
+        }
+        String trimmed = hostHeader.trim();
+        String portPart = null;
+        if (trimmed.startsWith("[")) {
+            int close = trimmed.indexOf(']');
+            if (close < 0) return -1;
+            if (close + 1 < trimmed.length()) {
+                if (trimmed.charAt(close + 1) != ':') return -1;
+                portPart = trimmed.substring(close + 2);
+            }
+        } else {
+            int firstColon = trimmed.indexOf(':');
+            int lastColon = trimmed.lastIndexOf(':');
+            if (firstColon > 0 && firstColon == lastColon) {
+                portPart = trimmed.substring(firstColon + 1);
+            } else if (firstColon != lastColon) {
+                return -1;
+            }
+        }
+        if (portPart == null || portPart.isEmpty()) {
+            return defaultPort;
+        }
+        try {
+            int p = Integer.parseInt(portPart);
+            return (p >= 1 && p <= 65535) ? p : -1;
+        } catch (NumberFormatException e) {
+            return -1;
         }
     }
 
@@ -281,9 +395,21 @@ public class LocalApiSecurityFilter extends OncePerRequestFilter {
         return hostHeader;
     }
 
-    private static String getNormalizedPath(HttpServletRequest request) {
+    static String getNormalizedPath(HttpServletRequest request) {
         String uri = request.getRequestURI();
-        return (uri == null || uri.isEmpty()) ? "/" : uri;
+        if (uri == null || uri.isEmpty()) {
+            return "/";
+        }
+        String ctx = request.getContextPath();
+        String path = (ctx != null && !ctx.isEmpty() && uri.startsWith(ctx))
+                ? uri.substring(ctx.length())
+                : uri;
+        String strippedMatrix = path.replaceAll(";[^/]*", "");
+        String collapsed = strippedMatrix.replaceAll("/{2,}", "/");
+        if (collapsed.length() > 1 && collapsed.endsWith("/")) {
+            collapsed = collapsed.substring(0, collapsed.length() - 1);
+        }
+        return collapsed.isEmpty() ? "/" : collapsed;
     }
 
     private static Set<String> parseOrigins(String raw) {

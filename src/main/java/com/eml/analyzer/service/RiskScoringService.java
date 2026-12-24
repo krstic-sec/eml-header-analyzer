@@ -14,6 +14,8 @@ import com.eml.analyzer.model.AttachmentInfo;
 import com.eml.analyzer.model.AuthProtocolStatus;
 import com.eml.analyzer.model.AuthResults;
 import com.eml.analyzer.model.AuthState;
+import com.eml.analyzer.model.CoverageCheckItem;
+import com.eml.analyzer.model.CoverageCheckState;
 import com.eml.analyzer.model.DkimVerificationResult;
 import com.eml.analyzer.model.DmarcEvaluationResult;
 import com.eml.analyzer.model.DomainMismatchWarning;
@@ -25,6 +27,7 @@ import com.eml.analyzer.model.HtmlObfuscationFinding;
 import com.eml.analyzer.model.IpEnrichment;
 import com.eml.analyzer.model.LiveDnsReport;
 import com.eml.analyzer.model.MitreTechnique;
+import com.eml.analyzer.model.ProviderDisagreement;
 import com.eml.analyzer.model.QrCodeFinding;
 import com.eml.analyzer.model.RdapDomainInfo;
 import com.eml.analyzer.model.ReceivedHop;
@@ -36,6 +39,7 @@ import com.eml.analyzer.util.EmailHeaderUtils;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -110,12 +114,14 @@ public class RiskScoringService {
     ) {
         return evaluate(headers, from, returnPath, replyTo, domainWarnings, auth, dkimVerifications, arcValidation,
                 liveDns, rdapChecks, hops, links, trackingPixels, qrFindings, attachments, multipartMismatch,
-                multipartSimilarity, htmlFindings, fakeReplyThread, airGapped, analyzedAt, PhishingContentSignals.empty());
+                multipartSimilarity, htmlFindings, fakeReplyThread, airGapped, analyzedAt,
+                PhishingContentSignals.empty(), List.of(),
+                inferHasHtmlBody(PhishingContentSignals.empty(), htmlFindings, trackingPixels, multipartMismatch));
     }
 
     /**
      * Full evaluation including content-level phishing detectors ({@code CNT-BRAND-IMPERSONATION},
-     * {@code CNT-BILLING-LURE}). {@code ATT-MOBILECONFIG} only needs attachment metadata and is evaluated in both overloads.
+     * {@code CNT-BILLING-LURE}). {@code ATT-MOBILECONFIG} only needs attachment metadata and is evaluated in all overloads.
      */
     public ScoringOutput evaluate(
             List<HeaderEntry> headers,
@@ -141,7 +147,42 @@ public class RiskScoringService {
             String analyzedAt,
             PhishingContentSignals contentSignals
     ) {
+        return evaluate(headers, from, returnPath, replyTo, domainWarnings, auth, dkimVerifications, arcValidation,
+                liveDns, rdapChecks, hops, links, trackingPixels, qrFindings, attachments, multipartMismatch,
+                multipartSimilarity, htmlFindings, fakeReplyThread, airGapped, analyzedAt,
+                contentSignals, List.of(),
+                inferHasHtmlBody(contentSignals, htmlFindings, trackingPixels, multipartMismatch));
+    }
+
+    public ScoringOutput evaluate(
+            List<HeaderEntry> headers,
+            AddressInfo from,
+            AddressInfo returnPath,
+            AddressInfo replyTo,
+            List<DomainMismatchWarning> domainWarnings,
+            AuthResults auth,
+            List<DkimVerificationResult> dkimVerifications,
+            ArcValidationResult arcValidation,
+            LiveDnsReport liveDns,
+            List<RdapDomainInfo> rdapChecks,
+            List<ReceivedHop> hops,
+            List<ExtractedLink> links,
+            List<TrackingPixel> trackingPixels,
+            List<QrCodeFinding> qrFindings,
+            List<AttachmentInfo> attachments,
+            boolean multipartMismatch,
+            Double multipartSimilarity,
+            List<HtmlObfuscationFinding> htmlFindings,
+            boolean fakeReplyThread,
+            boolean airGapped,
+            String analyzedAt,
+            PhishingContentSignals contentSignals,
+            List<ProviderDisagreement> intelDisagreements,
+            boolean hasHtmlBody
+    ) {
         PhishingContentSignals signals = contentSignals != null ? contentSignals : PhishingContentSignals.empty();
+        List<ProviderDisagreement> disagreements = intelDisagreements != null ? intelDisagreements : List.of();
+        boolean effectiveHasHtml = hasHtmlBody || inferHasHtmlBody(signals, htmlFindings, trackingPixels, multipartMismatch);
         Map<String, Finding> deduplicatedFindings = new LinkedHashMap<>();
 
         HeaderEntry fromHdr = EmailHeaderUtils.findFirstHeaderEntry(headers, "From");
@@ -967,67 +1008,115 @@ public class RiskScoringService {
             ));
         });
 
-        List<Finding> findings = new ArrayList<>(deduplicatedFindings.values());
-        List<EvidenceCorrelation> correlations = correlationService.correlate(findings);
+        List<Finding> rawFindings = new ArrayList<>(deduplicatedFindings.values());
+        List<Finding> dedupedFindings = applyNonDestructiveDeduplication(rawFindings);
+        List<EvidenceCorrelation> correlations = correlationService.correlate(dedupedFindings);
+        List<Finding> findings = crossLinkCorrelationsAndDuplicates(dedupedFindings, correlations);
 
         // --- EXPLAINABLE, CORRELATION-AWARE 6-CATEGORY SCORING ---
-        Map<String, Integer> categoryRaw = new LinkedHashMap<>();
-        categoryRaw.put("Identity", 0);
-        categoryRaw.put("Authentication", 0);
-        categoryRaw.put("Infrastructure", 0);
-        categoryRaw.put("Content", 0);
-        categoryRaw.put("Links", 0);
-        categoryRaw.put("Attachments", 0);
+        Map<String, Integer> initialCategoryScores = initSixCategories();
+        Map<String, Integer> finalCategoryScores = initSixCategories();
 
-        Map<String, Integer> categoryCount = new LinkedHashMap<>();
+        for (Finding f : findings) {
+            if (f.baseWeight() > 0) {
+                String catLabel = toDisplayCategory(f.category());
+                initialCategoryScores.put(catLabel, Math.min(100, initialCategoryScores.getOrDefault(catLabel, 0) + f.baseWeight()));
+            }
+        }
+
+        // Rank active (non-suppressed, positive-weight) findings within each category by baseWeight descending
+        // so diminishing returns (1.0, 0.65, 0.40) are strictly monotonic regardless of rule evaluation order.
+        Map<String, List<Finding>> activeByCategory = new LinkedHashMap<>();
+        for (Finding f : findings) {
+            if (f.baseWeight() > 0 && !f.duplicateSuppressed()) {
+                activeByCategory.computeIfAbsent(toDisplayCategory(f.category()), k -> new ArrayList<>()).add(f);
+            }
+        }
+        Map<String, Integer> activeRankById = new LinkedHashMap<>();
+        for (List<Finding> catList : activeByCategory.values()) {
+            catList.sort(Comparator.comparingInt(Finding::baseWeight).reversed());
+            for (int idx = 0; idx < catList.size(); idx++) {
+                activeRankById.put(catList.get(idx).id(), idx);
+            }
+        }
+
         List<ScoreContribution> breakdown = new ArrayList<>();
         int totalApplied = 0;
+        int suppressedDuplicateCount = 0;
 
         for (Finding f : findings) {
             String catLabel = toDisplayCategory(f.category());
             if (f.baseWeight() <= 0) {
-                // Informational / missing-telemetry finding: contributes 0 risk points and does NOT consume diminishing-return slots
                 breakdown.add(new ScoreContribution(
-                        f.id(), catLabel, f.title(), 0, 0,
+                        f.id(), catLabel, f.severity(), f.title(), 0, 0, 0.0, false, null, f.relatedFindingIds(),
                         "Informational / telemetry availability notice (0 risk points — missing or unavailable checks affect Coverage & Confidence, never Risk)"
                 ));
                 continue;
             }
+            if (f.duplicateSuppressed()) {
+                suppressedDuplicateCount++;
+                breakdown.add(new ScoreContribution(
+                        f.id(), catLabel, f.severity(), f.title(), f.baseWeight(), 0, 0.0,
+                        true, f.duplicateOfFindingId(), f.relatedFindingIds(),
+                        "Duplicate suppressed (0 risk points — primary indicator scored in "
+                                + f.duplicateOfFindingId() + ": " + f.deduplicationReason() + ")"
+                ));
+                continue;
+            }
 
-            int seenInCat = categoryCount.getOrDefault(catLabel, 0);
-            categoryCount.put(catLabel, seenInCat + 1);
-
-            double factor = seenInCat == 0 ? 1.0 : (seenInCat == 1 ? 0.65 : 0.40);
+            int rank = activeRankById.getOrDefault(f.id(), 0);
+            double factor = rank == 0 ? 1.0 : (rank == 1 ? 0.65 : 0.40);
             int applied = Math.max(1, (int) Math.round(f.baseWeight() * factor));
-            String note = seenInCat == 0
+            String note = rank == 0
                     ? "Primary signal in " + catLabel + " (100% weight)"
-                    : String.format(Locale.US, "Secondary signal #%d in %s (%.0f%% diminishing weight to prevent double-counting)", seenInCat + 1, catLabel, factor * 100);
+                    : String.format(Locale.US, "Secondary signal #%d in %s (%.0f%% diminishing weight to prevent within-category inflation)", rank + 1, catLabel, factor * 100);
 
-            categoryRaw.put(catLabel, Math.min(100, categoryRaw.getOrDefault(catLabel, 0) + f.baseWeight()));
+            finalCategoryScores.put(catLabel, Math.min(100, finalCategoryScores.getOrDefault(catLabel, 0) + applied));
             totalApplied += applied;
-            breakdown.add(new ScoreContribution(f.id(), catLabel, f.title(), f.baseWeight(), applied, note));
+            breakdown.add(new ScoreContribution(
+                    f.id(), catLabel, f.severity(), f.title(), f.baseWeight(), applied,
+                    factor, false, null, f.relatedFindingIds(), note
+            ));
         }
 
-        // Modest correlation bonus ONLY when multiple independent categories corroborate (+6 per correlation, max +12)
-        int corrBonus = Math.min(12, correlations.size() * 6);
+        // Anti-double-counting correlation bonus:
+        // +6 when >=1 multi-category correlation exists across >=2 categories;
+        // +12 max ONLY when >=2 correlations span >=3 distinct forensic categories.
+        Set<String> allCorrelatedCategories = new LinkedHashSet<>();
+        long multiCategoryCorrelations = 0;
+        for (EvidenceCorrelation c : correlations) {
+            if (c.categoriesInvolved() != null && c.categoriesInvolved().size() >= 2) {
+                multiCategoryCorrelations++;
+                allCorrelatedCategories.addAll(c.categoriesInvolved());
+            }
+        }
+        int corrBonus = multiCategoryCorrelations == 0 ? 0
+                : ((multiCategoryCorrelations >= 2 && allCorrelatedCategories.size() >= 3) ? 12 : 6);
         if (corrBonus > 0) {
             totalApplied += corrBonus;
             breakdown.add(new ScoreContribution(
-                    "CORR-BONUS", "Correlation",
-                    "Multi-category corroboration (" + correlations.size() + " cluster(s))",
-                    corrBonus, corrBonus, "Independent signals across multiple forensic domains corroborate risk."
+                    "CORR-BONUS", "Correlation", "HIGH",
+                    "Multi-category corroboration (" + multiCategoryCorrelations + " multi-domain pattern(s) across "
+                            + allCorrelatedCategories.size() + " categories)",
+                    corrBonus, corrBonus, 1.0, false, null, List.of(),
+                    "Independent signals across " + allCorrelatedCategories.size()
+                            + " distinct forensic categories corroborate risk without double-counting overlapping patterns."
             ));
         }
 
         int finalScore = Math.min(100, Math.max(0, totalApplied));
         String riskLevel = finalScore >= 75 ? "CRITICAL" : (finalScore >= 50 ? "HIGH" : (finalScore >= 25 ? "MEDIUM" : "LOW"));
 
+        List<String> primaryScoreDrivers = buildPrimaryScoreDrivers(breakdown, finalScore);
+
         // --- SEPARATE COVERAGE & CONFIDENCE ASSESSMENTS ---
         CoverageEval cov = evaluateCoverage(
-                headers, from, hops, dkimVerifications, auth, liveDns, rdapChecks, links, attachments, htmlFindings, airGapped
+                headers, from, hops, dkimVerifications, auth, liveDns, rdapChecks,
+                links, qrFindings, attachments, htmlFindings, effectiveHasHtml, airGapped
         );
         ConfidenceEval conf = evaluateConfidence(
-                airGapped, auth, dkimVerifications, hops, liveDns, rdapChecks, links, attachments, findings, correlations, cov
+                airGapped, finalScore, auth, dkimVerifications, hops, liveDns, rdapChecks,
+                links, attachments, findings, correlations, disagreements, cov
         );
 
         // --- SEPARATE AUTOMATED VERDICT (NEVER EQUATING UNAVAILABLE DNS WITH PASSED CHECKS) ---
@@ -1049,14 +1138,38 @@ public class RiskScoringService {
                     : "BENIGN_LOW_RISK";
         };
 
+        List<String> improvementHints = buildAssessmentImprovementHints(
+                airGapped, authVerificationUnavailable, hops, attachments, cov.checks(), disagreements
+        );
+
         String executiveSummary = buildExecutiveSummary(
                 finalScore, riskLevel, conf, cov, automatedVerdict, from, returnPath, auth, dkimVerifications, liveDns, rdapChecks, hops, findings, correlations, airGapped
         );
 
         RiskAssessment assessment = new RiskAssessment(
-                finalScore, riskLevel, conf.level(), conf.score(), conf.rationale(),
-                automatedVerdict, executiveSummary, categoryRaw, breakdown,
-                cov.level(), cov.score(), cov.completed(), cov.total(), cov.rationale()
+                finalScore,
+                riskLevel,
+                conf.level(),
+                conf.score(),
+                conf.rationale(),
+                automatedVerdict,
+                executiveSummary,
+                initialCategoryScores,
+                finalCategoryScores,
+                breakdown,
+                corrBonus,
+                suppressedDuplicateCount,
+                RiskAssessment.defaultVerdictThresholds(),
+                primaryScoreDrivers,
+                cov.level(),
+                cov.score(),
+                cov.completed(),
+                cov.total(),
+                cov.rationale(),
+                cov.checks(),
+                cov.incompleteSummaries(),
+                improvementHints,
+                RiskAssessment.defaultMetricDefinitions()
         );
 
         // Aggregate unique MITRE ATT&CK techniques across all findings
@@ -1070,8 +1183,210 @@ public class RiskScoringService {
         return new ScoringOutput(findings, correlations, assessment, new ArrayList<>(mitreMap.values()));
     }
 
-    private record CoverageEval(String level, int score, int completed, int total, String rationale) {}
+    private record CoverageEval(
+            String level,
+            int score,
+            int completed,
+            int total,
+            String rationale,
+            List<CoverageCheckItem> checks,
+            List<String> incompleteSummaries
+    ) {}
     private record ConfidenceEval(String level, int score, String rationale) {}
+
+    private static boolean inferHasHtmlBody(
+            PhishingContentSignals signals,
+            List<HtmlObfuscationFinding> htmlFindings,
+            List<TrackingPixel> trackingPixels,
+            boolean multipartMismatch
+    ) {
+        return (signals != null && signals.htmlVisibleText() != null && !signals.htmlVisibleText().isBlank())
+                || (htmlFindings != null && htmlFindings.stream().anyMatch(f -> f.code() != null && f.code().startsWith("HTML-")))
+                || (trackingPixels != null && !trackingPixels.isEmpty())
+                || multipartMismatch;
+    }
+
+    private static Map<String, Integer> initSixCategories() {
+        Map<String, Integer> map = new LinkedHashMap<>();
+        map.put("Identity", 0);
+        map.put("Authentication", 0);
+        map.put("Infrastructure", 0);
+        map.put("Content", 0);
+        map.put("Links", 0);
+        map.put("Attachments", 0);
+        return map;
+    }
+
+    private static String normalizeDomainOrHostKey(String host) {
+        if (host == null || host.isBlank() || "null".equalsIgnoreCase(host)) return "";
+        String trimmed = host.trim().toLowerCase(Locale.ROOT);
+        String reg = DomainUtils.extractRegistrableDomain(trimmed);
+        return reg != null ? reg.toLowerCase(Locale.ROOT) : trimmed;
+    }
+
+    private List<Finding> applyNonDestructiveDeduplication(List<Finding> rawFindings) {
+        Map<String, String> primaryByIndicatorKey = new LinkedHashMap<>();
+        List<Finding> out = new ArrayList<>(rawFindings.size());
+
+        for (Finding f : rawFindings) {
+            if (f.baseWeight() <= 0) {
+                out.add(f);
+                continue;
+            }
+            String id = f.id();
+            if (id.startsWith("LNK-DECEPTIVE-")) {
+                String domKey = normalizeDomainOrHostKey(f.evidence().get("targetHost"));
+                if (!domKey.isEmpty()) {
+                    String key = "deceptiveDomain:" + domKey;
+                    String existing = primaryByIndicatorKey.get(key);
+                    if (existing != null) {
+                        out.add(f.asDuplicateSuppressed(existing,
+                                "Repeated deceptive hyperlink targeting already-scored destination domain '" + domKey + "'"));
+                        continue;
+                    }
+                    primaryByIndicatorKey.put(key, id);
+                    primaryByIndicatorKey.putIfAbsent("obfLinkDomain:" + domKey, id);
+                }
+            } else if (id.startsWith("LNK-CREDENTIAL-")) {
+                String domKey = normalizeDomainOrHostKey(f.evidence().get("targetHost"));
+                if (!domKey.isEmpty()) {
+                    String key = "obfLinkDomain:" + domKey;
+                    String existing = primaryByIndicatorKey.get(key);
+                    if (existing != null) {
+                        out.add(f.asDuplicateSuppressed(existing,
+                                "Embedded-credential hyperlink targets destination domain '" + domKey + "' already scored in " + existing));
+                        continue;
+                    }
+                    primaryByIndicatorKey.put(key, id);
+                }
+            } else if (id.startsWith("IDN-PUNY-") || id.startsWith("LNK-PUNY-")) {
+                String puny = f.evidence().get("punycode");
+                String domKey = normalizeDomainOrHostKey(puny);
+                if (!domKey.isEmpty()) {
+                    String key = "punycodeDomain:" + domKey;
+                    String existing = primaryByIndicatorKey.get(key);
+                    if (existing != null) {
+                        out.add(f.asDuplicateSuppressed(existing,
+                                "Same Punycode/IDN registrable domain '" + domKey + "' already scored in " + existing));
+                        continue;
+                    }
+                    primaryByIndicatorKey.put(key, id);
+                }
+            } else if (id.startsWith("LNK-QUISH-")) {
+                String payload = f.evidence().get("payload");
+                if (payload != null && !payload.isBlank()) {
+                    String key = "qrPayload:" + payload.trim().toLowerCase(Locale.ROOT);
+                    String existing = primaryByIndicatorKey.get(key);
+                    if (existing != null) {
+                        out.add(f.asDuplicateSuppressed(existing,
+                                "Identical QR code payload decoded from multiple embedded images"));
+                        continue;
+                    }
+                    primaryByIndicatorKey.put(key, id);
+                }
+            } else if (id.startsWith("ATT-") && !id.equals("ATT-MOBILECONFIG") && !id.startsWith("ATT-DUPNAME-")) {
+                String sha = f.evidence().get("sha256");
+                int lastDash = id.lastIndexOf('-');
+                String family = lastDash > 3 ? id.substring(0, lastDash) : id;
+                if (sha != null && !sha.isBlank()) {
+                    String key = "attSha:" + family + ":" + sha.trim().toLowerCase(Locale.ROOT);
+                    String existing = primaryByIndicatorKey.get(key);
+                    if (existing != null) {
+                        out.add(f.asDuplicateSuppressed(existing,
+                                "Identical attachment SHA-256 (" + sha + ") already scored under " + existing + " across MIME parts"));
+                        continue;
+                    }
+                    primaryByIndicatorKey.put(key, id);
+                }
+            }
+            out.add(f);
+        }
+        return out;
+    }
+
+    private List<Finding> crossLinkCorrelationsAndDuplicates(List<Finding> findings, List<EvidenceCorrelation> correlations) {
+        Map<String, Set<String>> relatedById = new LinkedHashMap<>();
+        Map<String, Set<String>> corrById = new LinkedHashMap<>();
+
+        for (EvidenceCorrelation c : correlations) {
+            for (String fid : c.findingIds()) {
+                corrById.computeIfAbsent(fid, k -> new LinkedHashSet<>()).add(c.correlationId());
+                for (String other : c.findingIds()) {
+                    if (!other.equals(fid)) {
+                        relatedById.computeIfAbsent(fid, k -> new LinkedHashSet<>()).add(other);
+                    }
+                }
+            }
+        }
+        for (Finding f : findings) {
+            if (f.duplicateSuppressed() && f.duplicateOfFindingId() != null) {
+                relatedById.computeIfAbsent(f.id(), k -> new LinkedHashSet<>()).add(f.duplicateOfFindingId());
+                relatedById.computeIfAbsent(f.duplicateOfFindingId(), k -> new LinkedHashSet<>()).add(f.id());
+            }
+        }
+
+        List<Finding> linked = new ArrayList<>(findings.size());
+        for (Finding f : findings) {
+            List<String> rel = new ArrayList<>(relatedById.getOrDefault(f.id(), Set.of()));
+            List<String> cids = new ArrayList<>(corrById.getOrDefault(f.id(), Set.of()));
+            linked.add((rel.isEmpty() && cids.isEmpty()) ? f : f.withCorrelations(rel, cids));
+        }
+        return linked;
+    }
+
+    private static List<String> buildPrimaryScoreDrivers(List<ScoreContribution> breakdown, int finalScore) {
+        if (finalScore <= 0) {
+            return List.of("No suspicious or malicious threat indicators observed (0 risk points).");
+        }
+        return breakdown.stream()
+                .filter(sc -> sc.appliedWeight() > 0)
+                .sorted(Comparator.comparingInt(ScoreContribution::appliedWeight).reversed())
+                .limit(5)
+                .map(sc -> sc.findingId() + " (+" + sc.appliedWeight() + " pts, " + sc.category() + "): " + sc.title())
+                .toList();
+    }
+
+    private static List<String> buildAssessmentImprovementHints(
+            boolean airGapped,
+            boolean authVerificationUnavailable,
+            List<ReceivedHop> hops,
+            List<AttachmentInfo> attachments,
+            List<CoverageCheckItem> checks,
+            List<ProviderDisagreement> disagreements
+    ) {
+        Set<String> hints = new LinkedHashSet<>();
+        if (airGapped) {
+            hints.add("Re-run analysis in connected mode (or supply offline DNS/TI telemetry) to verify SPF, cryptographic DKIM public keys, DMARC policy, RDAP domain age, and IOC reputation.");
+        }
+        if (!airGapped && authVerificationUnavailable) {
+            hints.add("Obtain live DNS TXT records for sender SPF, DKIM selector public keys, and _dmarc policy to independently verify sender authorization.");
+        }
+        if (hops == null || hops.isEmpty()) {
+            hints.add("Acquire full perimeter MTA headers including SMTP Received lines to reconstruct relay hops and originating client IP.");
+        }
+        for (CoverageCheckItem item : checks) {
+            if ("THREAT_INTELLIGENCE_LOOKUPS".equals(item.areaId())) {
+                if (item.state() == CoverageCheckState.UNAVAILABLE && item.detail().contains("API key")) {
+                    hints.add("Configure VirusTotal and/or AbuseIPDB API keys in local settings to enable commercial IP and file-hash reputation checks.");
+                } else if (item.state() == CoverageCheckState.FAILED || item.state() == CoverageCheckState.UNAVAILABLE) {
+                    hints.add("Retry external threat-intelligence lookups when network/provider connectivity stabilizes to replace unavailable or stale telemetry.");
+                }
+            }
+            if ("ARCHIVE_INSPECTION".equals(item.areaId()) && item.state() == CoverageCheckState.UNAVAILABLE) {
+                hints.add("Submit password-protected archive attachment to an isolated malware sandbox to inspect encrypted inner payloads.");
+            }
+        }
+        if (attachments != null && attachments.stream().anyMatch(AttachmentInfo::suspicious)) {
+            hints.add("Detonate high-risk or unrecognized attachments in an isolated sandbox and verify SHA-256 hashes against endpoint EDR telemetry.");
+        }
+        if (disagreements != null && !disagreements.isEmpty()) {
+            hints.add("Resolve conflicting threat-intelligence provider verdicts by cross-checking perimeter mail logs, passive DNS, and web proxy telemetry.");
+        }
+        if (hints.isEmpty()) {
+            hints.add("All applicable static, cryptographic, DNS, and threat-intelligence checks completed; correlate with mail gateway delivery logs or endpoint telemetry if user interaction occurred.");
+        }
+        return new ArrayList<>(hints);
+    }
 
     private CoverageEval evaluateCoverage(
             List<HeaderEntry> headers,
@@ -1082,130 +1397,313 @@ public class RiskScoringService {
             LiveDnsReport liveDns,
             List<RdapDomainInfo> rdapChecks,
             List<ExtractedLink> links,
+            List<QrCodeFinding> qrFindings,
             List<AttachmentInfo> attachments,
             List<HtmlObfuscationFinding> htmlFindings,
+            boolean hasHtmlBody,
             boolean airGapped
     ) {
-        int completed = 0;
-        int total = 0;
-        List<String> ok = new ArrayList<>();
-        List<String> missed = new ArrayList<>();
-
-        // 1. RFC 5322 Headers
-        total++;
-        if (headers != null && !headers.isEmpty()) {
-            completed++;
-            ok.add("RFC5322 headers");
-        } else {
-            missed.add("RFC5322 headers");
-        }
-
-        // 2. SMTP Received routing hops
-        total++;
-        if (hops != null && !hops.isEmpty()) {
-            completed++;
-            ok.add("SMTP routing chain");
-        } else {
-            missed.add("SMTP routing chain (0 Received headers)");
-        }
-
-        // 3. MIME & Body decoding
-        total++;
+        List<CoverageCheckItem> checks = new ArrayList<>(11);
         boolean mimeTruncated = htmlFindings != null && htmlFindings.stream().anyMatch(f -> "MIME-LIMIT-EXCEEDED".equals(f.code()));
-        if (!mimeTruncated) {
-            completed++;
-            ok.add("MIME/body structure");
-        } else {
-            missed.add("MIME truncated at safety bound");
-        }
-
-        // 4. Independent SPF evaluation
-        total++;
-        AuthState indSpf = AuthState.fromIndependentSpf(liveDns != null ? liveDns.spf() : null);
-        if (indSpf != AuthState.UNAVAILABLE && indSpf != AuthState.NOT_EVALUATED && indSpf != AuthState.TEMPERROR) {
-            completed++;
-            ok.add("independent SPF (" + indSpf + ")");
-        } else {
-            missed.add("independent SPF (" + indSpf + ")");
-        }
-
-        // 5. Independent DKIM verification
-        total++;
-        if (dkimVerifications == null || dkimVerifications.isEmpty()) {
-            completed++;
-            ok.add("DKIM inspection (none signed)");
-        } else {
-            boolean allResolved = dkimVerifications.stream().noneMatch(d -> "VERIFICATION_INCOMPLETE".equals(d.status()));
-            if (allResolved) {
-                completed++;
-                ok.add("cryptographic DKIM");
-            } else {
-                missed.add("cryptographic DKIM (DNS key unavailable)");
-            }
-        }
-
-        // 6. Live DMARC policy & alignment
-        if (from != null && from.present() && from.domain() != null) {
-            total++;
-            DmarcEvaluationResult dm = auth != null ? auth.dmarcEvaluation() : null;
-            String pds = dm != null ? dm.policyDiscoveryStatus() : "UNAVAILABLE";
-            if ("PUBLISHED".equals(pds) || "NOT_PUBLISHED".equals(pds) || "INVALID_POLICY".equals(pds)) {
-                completed++;
-                ok.add("live DMARC policy/alignment");
-            } else {
-                missed.add("live DMARC DNS (" + pds + ")");
-            }
-
-            // 7. RDAP domain registration freshness
-            total++;
-            boolean rdapDone = rdapChecks != null && rdapChecks.stream()
-                    .anyMatch(r -> r.lookupStatus() != null && r.lookupStatus().isCompletedTelemetry());
-            if (rdapDone) {
-                completed++;
-                ok.add("RDAP registry");
-            } else {
-                missed.add("RDAP registry");
-            }
-        }
-
-        // 8. External Threat Intelligence (applicable when public IPs, links, or attachments exist)
-        boolean hasPublicIps = hops != null && hops.stream()
-                .flatMap(h -> h.enrichedIps().stream())
-                .anyMatch(ip -> !ip.internal());
+        boolean hasFromDomain = from != null && from.present() && from.domain() != null && !from.domain().isBlank();
         boolean hasLinks = links != null && !links.isEmpty();
         boolean hasAtts = attachments != null && !attachments.isEmpty();
-        if (hasPublicIps || hasLinks || hasAtts) {
-            total++;
-            boolean ipTiDone = !hasPublicIps || hops.stream()
-                    .flatMap(h -> h.enrichedIps().stream())
-                    .filter(ip -> !ip.internal())
-                    .anyMatch(ip -> (ip.spamhaus() != null && ip.spamhaus().lookupStatus().isCompletedTelemetry())
-                            || (ip.virusTotal() != null && ip.virusTotal().lookupStatus().isCompletedTelemetry())
-                            || (ip.abuseIpDb() != null && ip.abuseIpDb().lookupStatus().isCompletedTelemetry()));
-            boolean linkTiDone = !hasLinks || links.stream()
-                    .anyMatch(l -> l.urlHaus() != null && l.urlHaus().lookupStatus().isCompletedTelemetry());
-            boolean attTiDone = !hasAtts || attachments.stream()
-                    .anyMatch(a -> (a.virusTotal() != null && a.virusTotal().lookupStatus().isCompletedTelemetry())
-                            || (a.urlHaus() != null && a.urlHaus().lookupStatus().isCompletedTelemetry()));
-            if (!airGapped && ipTiDone && linkTiDone && attTiDone) {
-                completed++;
-                ok.add("threat-intel feeds");
+        boolean hasArchives = hasAtts && attachments.stream().anyMatch(RiskScoringService::isArchiveAttachment);
+        boolean hasPublicIps = hops != null && hops.stream()
+                .flatMap(h -> h.enrichedIps().stream())
+                .anyMatch(ip -> ip != null && !ip.internal());
+
+        // 1. HEADER_PARSING (weight 10)
+        if (headers != null && !headers.isEmpty()) {
+            checks.add(new CoverageCheckItem("HEADER_PARSING", "Header Parsing",
+                    CoverageCheckState.COMPLETED, 10, headers.size() + " RFC 5322 header field(s) parsed"));
+        } else {
+            checks.add(new CoverageCheckItem("HEADER_PARSING", "Header Parsing",
+                    CoverageCheckState.FAILED, 10, "No RFC 5322 header fields parsed"));
+        }
+
+        // 2. AUTHENTICATION_ANALYSIS (weight 16)
+        AuthState indSpf = AuthState.fromIndependentSpf(liveDns != null ? liveDns.spf() : null);
+        boolean dkimIncomplete = dkimVerifications != null && dkimVerifications.stream()
+                .anyMatch(d -> "VERIFICATION_INCOMPLETE".equals(d.status()));
+        DmarcEvaluationResult dm = auth != null ? auth.dmarcEvaluation() : null;
+        String pds = dm != null ? dm.policyDiscoveryStatus() : "UNAVAILABLE";
+        boolean dmarcResolved = !hasFromDomain || "PUBLISHED".equals(pds) || "NOT_PUBLISHED".equals(pds) || "INVALID_POLICY".equals(pds);
+        if (airGapped) {
+            checks.add(new CoverageCheckItem("AUTHENTICATION_ANALYSIS", "Authentication Analysis",
+                    CoverageCheckState.SKIPPED, 16, "Air-gapped mode active; live SPF/DKIM/DMARC verification skipped"));
+        } else if (indSpf == AuthState.TEMPERROR || dkimIncomplete || "LOOKUP_FAILED".equals(pds)) {
+            checks.add(new CoverageCheckItem("AUTHENTICATION_ANALYSIS", "Authentication Analysis",
+                    CoverageCheckState.FAILED, 16,
+                    "DNS lookup failure/timeout during independent auth (SPF=" + indSpf + ", DMARC=" + pds + ")"));
+        } else if (!dmarcResolved || indSpf == AuthState.UNAVAILABLE || (hops != null && !hops.isEmpty() && hasPublicIps && indSpf == AuthState.NOT_EVALUATED)) {
+            checks.add(new CoverageCheckItem("AUTHENTICATION_ANALYSIS", "Authentication Analysis",
+                    CoverageCheckState.UNAVAILABLE, 16, "Live authentication DNS verifier unavailable"));
+        } else {
+            checks.add(new CoverageCheckItem("AUTHENTICATION_ANALYSIS", "Authentication Analysis",
+                    CoverageCheckState.COMPLETED, 16,
+                    "Independent SPF (" + indSpf + "), cryptographic DKIM, and DMARC alignment evaluated"));
+        }
+
+        // 3. DNS_ANALYSIS (weight 16)
+        if (!hasFromDomain) {
+            checks.add(new CoverageCheckItem("DNS_ANALYSIS", "DNS Analysis",
+                    CoverageCheckState.NOT_APPLICABLE, 16, "No sender domain present in From header"));
+        } else if (airGapped) {
+            checks.add(new CoverageCheckItem("DNS_ANALYSIS", "DNS Analysis",
+                    CoverageCheckState.SKIPPED, 16, "Air-gapped mode active; live DNS queries skipped"));
+        } else if (liveDns == null || (liveDns.spf() != null && "DISABLED".equals(liveDns.spf().evaluationResult()))) {
+            checks.add(new CoverageCheckItem("DNS_ANALYSIS", "DNS Analysis",
+                    CoverageCheckState.UNAVAILABLE, 16, "Live DNS forensics disabled/unavailable"));
+        } else if (indSpf == AuthState.TEMPERROR || "LOOKUP_FAILED".equals(pds)
+                || (liveDns.dkimKeys() != null && liveDns.dkimKeys().stream().anyMatch(k -> k.lookupFailed()))) {
+            checks.add(new CoverageCheckItem("DNS_ANALYSIS", "DNS Analysis",
+                    CoverageCheckState.FAILED, 16, "One or more DNS TXT/MX lookups failed or timed out"));
+        } else {
+            checks.add(new CoverageCheckItem("DNS_ANALYSIS", "DNS Analysis",
+                    CoverageCheckState.COMPLETED, 16, "Live SPF, DMARC, DKIM selector, and MX DNS records queried"));
+        }
+
+        // 4. ROUTING_ANALYSIS (weight 10)
+        if (hops != null && !hops.isEmpty()) {
+            checks.add(new CoverageCheckItem("ROUTING_ANALYSIS", "Routing Analysis",
+                    CoverageCheckState.COMPLETED, 10, hops.size() + " SMTP Received hop(s) reconstructed"));
+        } else {
+            checks.add(new CoverageCheckItem("ROUTING_ANALYSIS", "Routing Analysis",
+                    CoverageCheckState.UNAVAILABLE, 10, "0 SMTP Received headers present in message"));
+        }
+
+        // 5. CONTENT_INSPECTION (weight 8)
+        if (mimeTruncated) {
+            checks.add(new CoverageCheckItem("CONTENT_INSPECTION", "Content Inspection",
+                    CoverageCheckState.FAILED, 8, "MIME traversal truncated at safety bound"));
+        } else {
+            checks.add(new CoverageCheckItem("CONTENT_INSPECTION", "Content Inspection",
+                    CoverageCheckState.COMPLETED, 8, "MIME structure, plain-text content, and lure patterns inspected"));
+        }
+
+        // 6. HTML_INSPECTION (weight 6)
+        if (!hasHtmlBody) {
+            checks.add(new CoverageCheckItem("HTML_INSPECTION", "HTML Inspection",
+                    CoverageCheckState.NOT_APPLICABLE, 6, "Message does not contain a text/html MIME part"));
+        } else if (mimeTruncated) {
+            checks.add(new CoverageCheckItem("HTML_INSPECTION", "HTML Inspection",
+                    CoverageCheckState.FAILED, 6, "HTML inspection incomplete due to MIME safety truncation"));
+        } else {
+            checks.add(new CoverageCheckItem("HTML_INSPECTION", "HTML Inspection",
+                    CoverageCheckState.COMPLETED, 6, "HTML DOM obfuscation, forms, scripts, and tracking beacons inspected"));
+        }
+
+        // 7. URL_EXTRACTION (weight 6)
+        if (mimeTruncated) {
+            checks.add(new CoverageCheckItem("URL_EXTRACTION", "URL Extraction",
+                    CoverageCheckState.FAILED, 6, "URL extraction incomplete due to MIME safety truncation"));
+        } else {
+            int linkCnt = links != null ? links.size() : 0;
+            int qrCnt = qrFindings != null ? qrFindings.size() : 0;
+            checks.add(new CoverageCheckItem("URL_EXTRACTION", "URL Extraction",
+                    CoverageCheckState.COMPLETED, 6, linkCnt + " URL(s) and " + qrCnt + " QR payload(s) extracted/inspected"));
+        }
+
+        // 8. URL_REPUTATION_CHECKS (weight 10)
+        if (!hasLinks) {
+            checks.add(new CoverageCheckItem("URL_REPUTATION_CHECKS", "URL Reputation Checks",
+                    CoverageCheckState.NOT_APPLICABLE, 10, "Message contains no hyperlinks to query"));
+        } else if (airGapped) {
+            checks.add(new CoverageCheckItem("URL_REPUTATION_CHECKS", "URL Reputation Checks",
+                    CoverageCheckState.SKIPPED, 10, "Air-gapped mode active; URLhaus lookups skipped"));
+        } else {
+            boolean anyTimeoutOrErr = links.stream().anyMatch(l -> l.urlHaus() != null
+                    && (l.urlHaus().lookupStatus() == LookupStatus.TIMEOUT || l.urlHaus().lookupStatus() == LookupStatus.LOOKUP_FAILED));
+            boolean anyDisabledOrRateOrStale = links.stream().anyMatch(l -> l.urlHaus() == null
+                    || l.urlHaus().lookupStatus() == LookupStatus.DISABLED
+                    || l.urlHaus().lookupStatus() == LookupStatus.RATE_LIMITED
+                    || l.urlHaus().lookupStatus() == LookupStatus.STALE);
+            if (anyTimeoutOrErr) {
+                checks.add(new CoverageCheckItem("URL_REPUTATION_CHECKS", "URL Reputation Checks",
+                        CoverageCheckState.FAILED, 10, "URLhaus lookup timed out or returned transport error"));
+            } else if (anyDisabledOrRateOrStale) {
+                checks.add(new CoverageCheckItem("URL_REPUTATION_CHECKS", "URL Reputation Checks",
+                        CoverageCheckState.UNAVAILABLE, 10, "URL reputation feed disabled, rate-limited, or stale"));
             } else {
-                missed.add(airGapped ? "threat-intel (air-gapped)" : "threat-intel (unavailable/unconfigured/timeout)");
+                checks.add(new CoverageCheckItem("URL_REPUTATION_CHECKS", "URL Reputation Checks",
+                        CoverageCheckState.COMPLETED, 10, "URL reputation queried for " + links.size() + " extracted link(s)"));
             }
         }
 
-        int pct = total == 0 ? 100 : (int) Math.round(100.0 * completed / total);
+        // 9. ATTACHMENT_INSPECTION (weight 8)
+        if (!hasAtts) {
+            checks.add(new CoverageCheckItem("ATTACHMENT_INSPECTION", "Attachment Inspection",
+                    CoverageCheckState.NOT_APPLICABLE, 8, "Message contains no attachments (excluded from denominator)"));
+        } else if (mimeTruncated) {
+            checks.add(new CoverageCheckItem("ATTACHMENT_INSPECTION", "Attachment Inspection",
+                    CoverageCheckState.FAILED, 8, "Attachment extraction truncated at safety limit"));
+        } else {
+            checks.add(new CoverageCheckItem("ATTACHMENT_INSPECTION", "Attachment Inspection",
+                    CoverageCheckState.COMPLETED, 8,
+                    attachments.size() + " attachment(s) hashed and inspected for magic-byte/extension anomalies"));
+        }
+
+        // 10. ARCHIVE_INSPECTION (weight 6)
+        if (!hasArchives) {
+            checks.add(new CoverageCheckItem("ARCHIVE_INSPECTION", "Archive Inspection",
+                    CoverageCheckState.NOT_APPLICABLE, 6, "No archive attachments (.zip/.gz/.tar) present"));
+        } else if (attachments.stream().anyMatch(AttachmentInfo::zipBombDetected)) {
+            checks.add(new CoverageCheckItem("ARCHIVE_INSPECTION", "Archive Inspection",
+                    CoverageCheckState.FAILED, 6, "Archive safety limit triggered; inner traversal halted safely"));
+        } else if (attachments.stream().anyMatch(AttachmentInfo::encryptedZip)) {
+            checks.add(new CoverageCheckItem("ARCHIVE_INSPECTION", "Archive Inspection",
+                    CoverageCheckState.UNAVAILABLE, 6, "Encrypted ZIP prevents static inspection of inner entries"));
+        } else {
+            checks.add(new CoverageCheckItem("ARCHIVE_INSPECTION", "Archive Inspection",
+                    CoverageCheckState.COMPLETED, 6, "Archive entries inspected within bounded safety limits"));
+        }
+
+        // 11. THREAT_INTELLIGENCE_LOOKUPS (weight 16)
+        boolean hasRegistrableDomain = from != null && from.present() && from.registrableDomain() != null;
+        if (!hasPublicIps && !hasAtts && !hasRegistrableDomain) {
+            checks.add(new CoverageCheckItem("THREAT_INTELLIGENCE_LOOKUPS", "Threat-Intelligence Lookups",
+                    CoverageCheckState.NOT_APPLICABLE, 16, "No public IPs, registrable domains, or attachment hashes present"));
+        } else if (airGapped) {
+            checks.add(new CoverageCheckItem("THREAT_INTELLIGENCE_LOOKUPS", "Threat-Intelligence Lookups",
+                    CoverageCheckState.SKIPPED, 16, "Air-gapped mode active; RDAP, DNSBL, VirusTotal, and AbuseIPDB skipped"));
+        } else {
+            EvalTiCoverage tiCov = classifyThreatIntelCoverage(
+                    hasRegistrableDomain, rdapChecks, hasPublicIps, hops, hasAtts, attachments
+            );
+            checks.add(new CoverageCheckItem("THREAT_INTELLIGENCE_LOOKUPS", "Threat-Intelligence Lookups",
+                    tiCov.state(), 16, tiCov.detail()));
+        }
+
+        int totalApplicableChecks = 0;
+        int completedChecks = 0;
+        int totalWeight = 0;
+        int completedWeight = 0;
+        List<String> okNames = new ArrayList<>();
+        List<String> incompleteSummaries = new ArrayList<>();
+
+        for (CoverageCheckItem item : checks) {
+            if (item.state() == CoverageCheckState.NOT_APPLICABLE) {
+                continue;
+            }
+            totalApplicableChecks++;
+            totalWeight += item.weight();
+            if (item.state() == CoverageCheckState.COMPLETED) {
+                completedChecks++;
+                completedWeight += item.weight();
+                okNames.add(item.areaName());
+            } else {
+                incompleteSummaries.add(item.areaId() + " [" + item.state().name() + "]: " + item.detail());
+            }
+        }
+
+        int pct = totalWeight == 0 ? 100 : (int) Math.round(100.0 * completedWeight / totalWeight);
         String level = airGapped ? "STATIC_ONLY"
                 : (pct >= 85 ? "FULL" : (pct >= 65 ? "HIGH" : (pct >= 40 ? "PARTIAL" : "STATIC_ONLY")));
-        String rationale = completed + "/" + total + " check domains completed ("
-                + String.join(", ", ok)
-                + (missed.isEmpty() ? ")" : "; incomplete: " + String.join(", ", missed) + ")");
-        return new CoverageEval(level, pct, completed, total, rationale);
+        String rationale = completedChecks + "/" + totalApplicableChecks + " applicable areas completed ("
+                + pct + "% weighted: " + String.join(", ", okNames)
+                + (incompleteSummaries.isEmpty() ? ")" : "; incomplete: " + String.join("; ", incompleteSummaries) + ")");
+        return new CoverageEval(level, pct, completedChecks, totalApplicableChecks, rationale, checks, incompleteSummaries);
+    }
+
+    private record EvalTiCoverage(CoverageCheckState state, String detail) {}
+
+    private static EvalTiCoverage classifyThreatIntelCoverage(
+            boolean hasRegistrableDomain,
+            List<RdapDomainInfo> rdapChecks,
+            boolean hasPublicIps,
+            List<ReceivedHop> hops,
+            boolean hasAtts,
+            List<AttachmentInfo> attachments
+    ) {
+        boolean anyTimeoutOrFailed = false;
+        boolean anyMissingApiKey = false;
+        boolean anyDisabledOrRateOrStale = false;
+
+        if (hasRegistrableDomain) {
+            if (rdapChecks == null || rdapChecks.isEmpty()) {
+                anyDisabledOrRateOrStale = true;
+            } else {
+                for (RdapDomainInfo r : rdapChecks) {
+                    LookupStatus st = r.lookupStatus();
+                    if (st == LookupStatus.TIMEOUT || st == LookupStatus.LOOKUP_FAILED) anyTimeoutOrFailed = true;
+                    else if (st == LookupStatus.DISABLED || st == LookupStatus.RATE_LIMITED || st == LookupStatus.STALE) anyDisabledOrRateOrStale = true;
+                }
+            }
+        }
+
+        if (hasPublicIps && hops != null) {
+            for (ReceivedHop h : hops) {
+                for (IpEnrichment ip : h.enrichedIps()) {
+                    if (ip == null || ip.internal()) continue;
+                    LookupStatus sh = ip.spamhaus() != null ? ip.spamhaus().lookupStatus() : LookupStatus.DISABLED;
+                    LookupStatus vt = ip.virusTotal() != null ? ip.virusTotal().lookupStatus() : LookupStatus.DISABLED;
+                    LookupStatus ab = ip.abuseIpDb() != null ? ip.abuseIpDb().lookupStatus() : LookupStatus.DISABLED;
+
+                    if (sh == LookupStatus.TIMEOUT || sh == LookupStatus.LOOKUP_FAILED
+                            || vt == LookupStatus.TIMEOUT || vt == LookupStatus.LOOKUP_FAILED
+                            || ab == LookupStatus.TIMEOUT || ab == LookupStatus.LOOKUP_FAILED) {
+                        anyTimeoutOrFailed = true;
+                    }
+                    if ((ip.virusTotal() != null && !ip.virusTotal().enabled())
+                            || (ip.abuseIpDb() != null && !ip.abuseIpDb().enabled())) {
+                        anyMissingApiKey = true;
+                    }
+                    if (sh == LookupStatus.DISABLED || sh == LookupStatus.RATE_LIMITED || sh == LookupStatus.STALE
+                            || vt == LookupStatus.DISABLED || vt == LookupStatus.RATE_LIMITED || vt == LookupStatus.STALE
+                            || ab == LookupStatus.DISABLED || ab == LookupStatus.RATE_LIMITED || ab == LookupStatus.STALE) {
+                        anyDisabledOrRateOrStale = true;
+                    }
+                }
+            }
+        }
+
+        if (hasAtts && attachments != null) {
+            for (AttachmentInfo att : attachments) {
+                LookupStatus vt = att.virusTotal() != null ? att.virusTotal().lookupStatus() : LookupStatus.DISABLED;
+                LookupStatus uh = att.urlHaus() != null ? att.urlHaus().lookupStatus() : LookupStatus.DISABLED;
+                if (vt == LookupStatus.TIMEOUT || vt == LookupStatus.LOOKUP_FAILED
+                        || uh == LookupStatus.TIMEOUT || uh == LookupStatus.LOOKUP_FAILED) {
+                    anyTimeoutOrFailed = true;
+                }
+                if (att.virusTotal() != null && !att.virusTotal().enabled()) {
+                    anyMissingApiKey = true;
+                }
+                if (vt == LookupStatus.DISABLED || vt == LookupStatus.RATE_LIMITED || vt == LookupStatus.STALE
+                        || uh == LookupStatus.DISABLED || uh == LookupStatus.RATE_LIMITED || uh == LookupStatus.STALE) {
+                    anyDisabledOrRateOrStale = true;
+                }
+            }
+        }
+
+        if (anyTimeoutOrFailed) {
+            return new EvalTiCoverage(CoverageCheckState.FAILED,
+                    "One or more RDAP, DNSBL, or threat-intelligence lookups timed out or failed");
+        }
+        if (anyMissingApiKey) {
+            return new EvalTiCoverage(CoverageCheckState.UNAVAILABLE,
+                    "Unconfigured external API key(s) for VirusTotal and/or AbuseIPDB; commercial TI not checked");
+        }
+        if (anyDisabledOrRateOrStale) {
+            return new EvalTiCoverage(CoverageCheckState.UNAVAILABLE,
+                    "One or more threat-intelligence providers were disabled, rate-limited, or served stale cache");
+        }
+        return new EvalTiCoverage(CoverageCheckState.COMPLETED,
+                "All applicable RDAP, DNSBL, VirusTotal, AbuseIPDB, and URLhaus lookups completed");
+    }
+
+    private static boolean isArchiveAttachment(AttachmentInfo att) {
+        if (att == null) return false;
+        String name = att.filename() != null ? att.filename().toLowerCase(Locale.ROOT) : "";
+        String mime = att.contentType() != null ? att.contentType().toLowerCase(Locale.ROOT) : "";
+        String detected = att.detectedMimeType() != null ? att.detectedMimeType().toLowerCase(Locale.ROOT) : "";
+        return name.endsWith(".zip") || name.endsWith(".gz") || name.endsWith(".gzip") || name.endsWith(".tar")
+                || mime.contains("zip") || mime.contains("gzip") || detected.contains("zip") || detected.contains("gzip");
     }
 
     private ConfidenceEval evaluateConfidence(
             boolean airGapped,
+            int finalRiskScore,
             AuthResults auth,
             List<DkimVerificationResult> dkimVerifications,
             List<ReceivedHop> hops,
@@ -1215,14 +1713,16 @@ public class RiskScoringService {
             List<AttachmentInfo> attachments,
             List<Finding> findings,
             List<EvidenceCorrelation> correlations,
+            List<ProviderDisagreement> intelDisagreements,
             CoverageEval coverage
     ) {
         int score = 38;
         List<String> factors = new ArrayList<>();
 
-        // Independent cryptographic DKIM carries strong local evidentiary weight
+        // 1. Independent cryptographic DKIM carries strong local evidentiary weight
         AuthState indDkim = AuthState.fromIndependentDkimList(dkimVerifications);
-        if (indDkim == AuthState.PASS || indDkim == AuthState.FAIL || indDkim == AuthState.INVALID) {
+        boolean dkimIndependentlyVerified = (indDkim == AuthState.PASS || indDkim == AuthState.FAIL || indDkim == AuthState.INVALID);
+        if (dkimIndependentlyVerified) {
             score += 18;
             factors.add("independent cryptographic DKIM verified (" + indDkim + ")");
         } else if (indDkim == AuthState.UNAVAILABLE) {
@@ -1230,18 +1730,24 @@ public class RiskScoringService {
             factors.add("DKIM public key unavailable");
         }
 
-        // Independent RFC 7208 SPF
+        // 2. Independent RFC 7208 SPF
         AuthState indSpf = AuthState.fromIndependentSpf(liveDns != null ? liveDns.spf() : null);
-        if (indSpf == AuthState.PASS || indSpf == AuthState.FAIL || indSpf == AuthState.SOFTFAIL || indSpf == AuthState.PERMERROR) {
+        boolean spfIndependentlyVerified = (indSpf == AuthState.PASS || indSpf == AuthState.FAIL
+                || indSpf == AuthState.SOFTFAIL || indSpf == AuthState.PERMERROR);
+        if (spfIndependentlyVerified) {
             score += 14;
             factors.add("independent RFC 7208 SPF evaluated (" + indSpf + ")");
         } else if (indSpf == AuthState.TEMPERROR) {
             score -= 10;
             factors.add("SPF DNS lookup timed out / temperror");
+        } else if (!airGapped && indSpf == AuthState.UNAVAILABLE) {
+            score -= 6;
+            factors.add("SPF DNS verification unavailable");
         }
 
-        // Live DMARC policy discovery
+        // 3. Live DMARC policy discovery
         DmarcEvaluationResult dmarcEval = auth != null ? auth.dmarcEvaluation() : null;
+        AuthState indDmarc = AuthState.fromIndependentDmarc(dmarcEval);
         if (dmarcEval != null && ("PUBLISHED".equals(dmarcEval.policyDiscoveryStatus()) || "NOT_PUBLISHED".equals(dmarcEval.policyDiscoveryStatus()))) {
             score += 10;
             factors.add("live DMARC DNS discovery completed");
@@ -1250,7 +1756,7 @@ public class RiskScoringService {
             factors.add("DMARC DNS lookup failed");
         }
 
-        if (!hops.isEmpty()) {
+        if (hops != null && !hops.isEmpty()) {
             score += 8;
             factors.add(hops.size() + " Received hop(s) reconstructed");
         } else {
@@ -1258,13 +1764,20 @@ public class RiskScoringService {
             factors.add("no Received routing chain");
         }
 
-        if (auth != null && (!auth.rawAuthenticationHeaders().isEmpty() || auth.spf().sourceHeader() != null)) {
-            score += 7;
-            factors.add("historical MTA auth header present");
+        // Distinguish MTA-reported Authentication-Results from independent verification
+        boolean mtaHeaderPresent = auth != null && (!auth.rawAuthenticationHeaders().isEmpty() || auth.spf().sourceHeader() != null);
+        if (mtaHeaderPresent) {
+            if (dkimIndependentlyVerified || spfIndependentlyVerified) {
+                score += 6;
+                factors.add("corroborating historical MTA Authentication-Results header");
+            } else {
+                score += 2;
+                factors.add("unverified MTA-reported Authentication-Results header only (not treated as independent verification)");
+            }
         }
 
         if (airGapped) {
-            score -= 12;
+            score -= 14;
             factors.add("air-gapped static mode");
         } else {
             boolean rdapOk = rdapChecks != null && rdapChecks.stream()
@@ -1273,35 +1786,109 @@ public class RiskScoringService {
                 score += 6;
                 factors.add("RDAP telemetry retrieved");
             }
-            boolean anyTiTimeoutOrFail = (hops != null && hops.stream().flatMap(h -> h.enrichedIps().stream())
-                    .filter(ip -> !ip.internal())
-                    .anyMatch(ip -> (ip.spamhaus() != null && (ip.spamhaus().lookupStatus() == LookupStatus.TIMEOUT || ip.spamhaus().lookupStatus() == LookupStatus.LOOKUP_FAILED))
-                            || (ip.virusTotal() != null && (ip.virusTotal().lookupStatus() == LookupStatus.TIMEOUT || ip.virusTotal().lookupStatus() == LookupStatus.LOOKUP_FAILED))
-                            || (ip.abuseIpDb() != null && (ip.abuseIpDb().lookupStatus() == LookupStatus.TIMEOUT || ip.abuseIpDb().lookupStatus() == LookupStatus.LOOKUP_FAILED))))
-                    || (links != null && links.stream().anyMatch(l -> l.urlHaus() != null
-                            && (l.urlHaus().lookupStatus() == LookupStatus.TIMEOUT || l.urlHaus().lookupStatus() == LookupStatus.LOOKUP_FAILED)))
-                    || (attachments != null && attachments.stream().anyMatch(a ->
-                            (a.virusTotal() != null && (a.virusTotal().lookupStatus() == LookupStatus.TIMEOUT || a.virusTotal().lookupStatus() == LookupStatus.LOOKUP_FAILED))
-                                    || (a.urlHaus() != null && (a.urlHaus().lookupStatus() == LookupStatus.TIMEOUT || a.urlHaus().lookupStatus() == LookupStatus.LOOKUP_FAILED))));
+            boolean anyTiTimeoutOrFail = hasTiStatus(hops, links, attachments, LookupStatus.TIMEOUT, LookupStatus.LOOKUP_FAILED);
             if (anyTiTimeoutOrFail) {
                 score -= 8;
                 factors.add("external TI lookup timeout/error degraded confidence");
             }
-        }
-
-        if (!correlations.isEmpty()) {
-            score += 12;
-            factors.add(correlations.size() + " multi-category correlation cluster(s)");
-        } else {
-            long positiveFindings = findings.stream().filter(f -> f.baseWeight() > 0).count();
-            if (positiveFindings >= 3) {
-                score += 6;
+            boolean anyTiStale = hasTiStatus(hops, links, attachments, LookupStatus.STALE)
+                    || (rdapChecks != null && rdapChecks.stream().anyMatch(r -> r.lookupStatus() == LookupStatus.STALE));
+            if (anyTiStale) {
+                score -= 4;
+                factors.add("stale cached TI retained during provider outage");
             }
         }
 
-        score = Math.max(15, Math.min(95, score));
+        // 4. Finding specificity, deduplicated corroboration & heuristic-only check
+        List<Finding> activePositiveFindings = findings.stream()
+                .filter(f -> f.baseWeight() > 0 && !f.duplicateSuppressed())
+                .toList();
+        boolean hasHighSpecificityFinding = activePositiveFindings.stream()
+                .anyMatch(f -> "HIGH".equalsIgnoreCase(f.confidence())
+                        && (f.id().startsWith("AUTH-DKIM-")
+                                || f.id().startsWith("AUTH-SPF-EVAL")
+                                || f.id().startsWith("AUTH-DMARC-EVAL")
+                                || f.id().startsWith("AUTH-ARC-FAIL")
+                                || f.id().equals("AUTH-LAYER-CONFLICT")
+                                || f.id().startsWith("INF-SPAMHAUS")
+                                || f.id().startsWith("INF-VT-")
+                                || f.id().startsWith("INF-ABUSE-")
+                                || f.id().startsWith("LNK-URLHAUS-")
+                                || f.id().startsWith("LNK-DECEPTIVE-")
+                                || f.id().startsWith("ATT-VT-")
+                                || f.id().startsWith("ATT-URLHAUS-")
+                                || f.id().equals("ATT-MOBILECONFIG")
+                                || f.id().startsWith("ATT-RTLO-")
+                                || f.id().startsWith("ATT-MISMATCH-")
+                                || f.id().startsWith("ATT-ZIPBOMB-")));
+
+        boolean heuristicOnlyConclusion = finalRiskScore >= 25
+                && !hasHighSpecificityFinding
+                && (!dkimIndependentlyVerified || !spfIndependentlyVerified);
+        if (heuristicOnlyConclusion) {
+            score -= 10;
+            factors.add("assessment relies on heuristic/header signals without independent protocol or TI verification");
+        }
+
+        if (!correlations.isEmpty()) {
+            int corrBoost = heuristicOnlyConclusion ? 4 : 10;
+            score += corrBoost;
+            factors.add(correlations.size() + " multi-category correlation pattern(s) across deduplicated findings");
+        } else if (activePositiveFindings.size() >= 3 && !heuristicOnlyConclusion) {
+            score += 6;
+            factors.add(activePositiveFindings.size() + " independent non-duplicate findings");
+        }
+
+        // 5. Contradictory evidence checks (also bound ceiling so pre-clamp telemetry sums cannot mask contradictions)
+        int maxCeiling = 95;
+        if (finalRiskScore >= 25
+                && indSpf == AuthState.PASS
+                && indDkim == AuthState.PASS
+                && indDmarc == AuthState.PASS) {
+            score -= 18;
+            maxCeiling = Math.min(maxCeiling, 74);
+            factors.add("contradictory evidence: independent SPF, DKIM, and DMARC all passed despite suspicious content/link indicators");
+        }
+        if (intelDisagreements != null && !intelDisagreements.isEmpty()) {
+            score -= 12;
+            maxCeiling = Math.min(maxCeiling, 80);
+            factors.add(intelDisagreements.size() + " conflicting threat-intelligence provider verdict(s)");
+        }
+
+        score = Math.max(15, Math.min(maxCeiling, score));
         String level = score >= 75 ? "HIGH" : (score >= 50 ? "MEDIUM" : "LOW");
         return new ConfidenceEval(level, score, String.join("; ", factors) + " (Coverage: " + coverage.score() + "%).");
+    }
+
+    private static boolean hasTiStatus(
+            List<ReceivedHop> hops,
+            List<ExtractedLink> links,
+            List<AttachmentInfo> attachments,
+            LookupStatus... targets
+    ) {
+        Set<LookupStatus> set = Set.of(targets);
+        if (hops != null) {
+            for (ReceivedHop h : hops) {
+                for (IpEnrichment ip : h.enrichedIps()) {
+                    if (ip == null || ip.internal()) continue;
+                    if (ip.spamhaus() != null && set.contains(ip.spamhaus().lookupStatus())) return true;
+                    if (ip.virusTotal() != null && set.contains(ip.virusTotal().lookupStatus())) return true;
+                    if (ip.abuseIpDb() != null && set.contains(ip.abuseIpDb().lookupStatus())) return true;
+                }
+            }
+        }
+        if (links != null) {
+            for (ExtractedLink l : links) {
+                if (l.urlHaus() != null && set.contains(l.urlHaus().lookupStatus())) return true;
+            }
+        }
+        if (attachments != null) {
+            for (AttachmentInfo a : attachments) {
+                if (a.virusTotal() != null && set.contains(a.virusTotal().lookupStatus())) return true;
+                if (a.urlHaus() != null && set.contains(a.urlHaus().lookupStatus())) return true;
+            }
+        }
+        return false;
     }
 
     private String buildExecutiveSummary(
@@ -1344,7 +1931,7 @@ public class RiskScoringService {
                 break;
             }
         }
-        long positiveCount = findings.stream().filter(f -> f.baseWeight() > 0).count();
+        long positiveCount = findings.stream().filter(f -> f.baseWeight() > 0 && !f.duplicateSuppressed()).count();
         String corrPart = correlations.isEmpty()
                 ? (positiveCount == 0 ? "No positive threat indicators observed." : positiveCount + " isolated threat finding(s) require review.")
                 : correlations.get(0).analystExplanation();

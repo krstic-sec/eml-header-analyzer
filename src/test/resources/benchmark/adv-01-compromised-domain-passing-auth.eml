@@ -1,0 +1,13 @@
+Return-Path: <it-helpdesk@trusted-corp.example>
+Received: from mta01.trusted-corp.example ([93.184.216.10]) by mx01.recipient-org.example with ESMTPS id A201; Fri, 19 Dec 2026 14:00:00 +0000
+Authentication-Results: mx01.recipient-org.example; spf=pass smtp.mailfrom=it-helpdesk@trusted-corp.example; dkim=pass header.d=trusted-corp.example; dmarc=pass header.from=trusted-corp.example
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=trusted-corp.example; s=bench2026; h=from:to:subject:date:message-id; bh=bNSn9Dd1Uo8ypaUuztAnMNlOtJus9BlR55/WKYH8X88=; b=JKvFOU1F/25gLNhRBgTwKEVq6WU63PW1VcO1LwXdO4XQ5DuSuthM6e1q7bDwmYUWvPVuRweIOrhXN8AvkG0+bvG2GpV/EWLQRwDhZs56bIeDGwXnyHaJXX9Q/C8gNfFRArOz/72mqPtWEICxNZOxzvammu+RPyOflIswU+8x5E1Pq9iahBrOFiqQQfr/23DrLxzNniqvZetWEst7hyhtfiPcoznoBqrk/Qvz/aSunXfAY5dfcM08VJgUC3sA4wu4jOgd7Dsa4GXnjK8QqaXaXpftGFcq8X9u3oMMGZKTiM+B31PBy5N3H4fHJI3UgMwCgZiHRhOgMiQ9dfJFxxfMxw==
+From: "Trusted Corp IT Helpdesk" <it-helpdesk@trusted-corp.example>
+To: staff@recipient-org.example
+Subject: Mandatory SSO Session Re-Authentication
+Date: Fri, 19 Dec 2026 13:59:50 +0000
+Message-ID: <20261219135950.901@trusted-corp.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset="UTF-8"
+
+<html><body><p>Re-authenticate your corporate SSO session immediately:</p><p><a href="https://harvest-drop.example/sso-login">https://sso.trusted-corp.example/login</a></p><form action="https://harvest-drop.example/post"><input type="password" name="pw"></form></body></html>

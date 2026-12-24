@@ -1,0 +1,14 @@
+Return-Path: <newsletter@trusted-corp.example>
+Received: from mta01.trusted-corp.example ([93.184.216.11]) by mx01.recipient-org.example with ESMTPS id B106; Fri, 19 Dec 2026 12:00:00 +0000
+Authentication-Results: mx01.recipient-org.example; spf=pass smtp.mailfrom=newsletter@trusted-corp.example; dkim=pass header.d=trusted-corp.example; dmarc=pass header.from=trusted-corp.example
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=trusted-corp.example; s=bench2026; h=from:to:subject:date:message-id; bh=tdkaFIaV9lzl6OAF54MP41gMLkkQao6qB8C2ndehwt8=; b=kxttP0tIM1mvzvI5YdAZZEWMfUffibvfriyAlby+ZnXnG6gW5LRXVU0EsX4t5h6w0rp6DgJu5hRVqIv3jhhzFSYC/8ToCBVbtgbsiUfWxNjOomeOLy20yrDBMozYNHvHKS6DT1w/+dsS7w1+o+C6UCBCmMl7+4HqybKbFbfwlEQqWBFd0dD21ceRMkSzk/ye1sujgaAA+S1BzZEZrp36il+wdv0fy9EM0dbVXksXOGMglDS25X8kB+FtE4AvJb6E1eZfxuFjDFk9BfeBTIQ4pMzXfE/RIMcg8OSyN7y5Xa5KSLoRd3BJsV0M4Ir7yl3CsrFTsLsmgR1D1lYbXsxjog==
+From: "Trusted Corp Engineering Digest" <newsletter@trusted-corp.example>
+To: subscribers@recipient-org.example
+Subject: December Security & Architecture Digest
+Date: Fri, 19 Dec 2026 11:59:30 +0000
+Message-ID: <20261219115930.601@trusted-corp.example>
+List-Unsubscribe: <https://trusted-corp.example/unsubscribe>
+MIME-Version: 1.0
+Content-Type: text/html; charset="UTF-8"
+
+<html><body><h2>December Digest</h2><ul><li><a href="https://blog.trusted-corp.example/java21-gc">Java 21 Latency Notes</a></li><li><a href="https://blog.trusted-corp.example/rfc7489-dmarc">DMARC Alignment Guide</a></li></ul></body></html>

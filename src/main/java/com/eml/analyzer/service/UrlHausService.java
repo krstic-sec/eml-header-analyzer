@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 @Service
 public class UrlHausService {
@@ -36,6 +37,7 @@ public class UrlHausService {
 
     private static final int MAX_CACHE_ENTRIES = 1_024;
     public static final long CACHE_TTL_MS = 300_000L;
+    public static final long STALE_WINDOW_MS = 3_600_000L;
 
     public record RawHttpReply(int statusCode, String body) {}
 
@@ -44,11 +46,17 @@ public class UrlHausService {
         RawHttpReply postForm(String endpoint, String formBody) throws Exception;
     }
 
-    private record CachedItem(UrlHausResult result, long expiresAtMillis) {}
+    private record CachedItem(
+            UrlHausResult result,
+            long fetchedAtMillis,
+            long freshUntilMillis,
+            long staleUntilMillis
+    ) {}
 
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
     private final UrlHausTransport transport;
+    private final LongSupplier clockMillis;
     private final Map<String, CachedItem> cache = new ConcurrentHashMap<>();
     private final boolean liveEnabled;
 
@@ -57,14 +65,23 @@ public class UrlHausService {
             ObjectMapper objectMapper,
             @Value("${app.enrichment.live-enabled:true}") boolean liveEnabled
     ) {
-        this(objectMapper, liveEnabled, null);
+        this(objectMapper, liveEnabled, null, System::currentTimeMillis);
     }
 
     public UrlHausService(ObjectMapper objectMapper) {
-        this(objectMapper, true, null);
+        this(objectMapper, true, null, System::currentTimeMillis);
     }
 
     public UrlHausService(ObjectMapper objectMapper, boolean liveEnabled, UrlHausTransport customTransport) {
+        this(objectMapper, liveEnabled, customTransport, System::currentTimeMillis);
+    }
+
+    public UrlHausService(
+            ObjectMapper objectMapper,
+            boolean liveEnabled,
+            UrlHausTransport customTransport,
+            LongSupplier clockMillis
+    ) {
         this.objectMapper = objectMapper;
         this.liveEnabled = liveEnabled;
         this.httpClient = customTransport == null
@@ -74,6 +91,7 @@ public class UrlHausService {
                         .build()
                 : null;
         this.transport = customTransport != null ? customTransport : this::defaultPostForm;
+        this.clockMillis = clockMillis != null ? clockMillis : System::currentTimeMillis;
     }
 
     private RawHttpReply defaultPostForm(String endpoint, String formBody) throws Exception {
@@ -108,16 +126,24 @@ public class UrlHausService {
         if (rawUrl == null || rawUrl.isBlank()) return UrlHausResult.skipped("url", LookupStatus.NOT_APPLICABLE, "Empty URL");
 
         String key = "url:" + rawUrl;
-        UrlHausResult cached = getValidCached(key);
-        if (cached != null) return cached;
+        long now = clockMillis.getAsLong();
+        CachedItem item = cache.get(key);
+        if (item != null) {
+            if (now < item.freshUntilMillis()) {
+                return item.result().asCachedHit((item.freshUntilMillis() - now) / 1000L);
+            }
+            if (now >= item.staleUntilMillis()) {
+                cache.remove(key, item);
+                item = null;
+            }
+        }
 
         UrlHausResult result = postQuery(
                 "https://urlhaus-api.abuse.ch/v1/url/",
                 "url=" + URLEncoder.encode(rawUrl, StandardCharsets.UTF_8),
                 "url"
         );
-        cacheIfDefinitive(key, result);
-        return result;
+        return resolvePostLookup(key, item, result, clockMillis.getAsLong());
     }
 
     public UrlHausResult checkPayloadHash(String sha256, boolean airGapped) {
@@ -128,38 +154,48 @@ public class UrlHausService {
         }
 
         String key = "sha256:" + sha256.toLowerCase();
-        UrlHausResult cached = getValidCached(key);
-        if (cached != null) return cached;
+        long now = clockMillis.getAsLong();
+        CachedItem item = cache.get(key);
+        if (item != null) {
+            if (now < item.freshUntilMillis()) {
+                return item.result().asCachedHit((item.freshUntilMillis() - now) / 1000L);
+            }
+            if (now >= item.staleUntilMillis()) {
+                cache.remove(key, item);
+                item = null;
+            }
+        }
 
         UrlHausResult result = postQuery(
                 "https://urlhaus-api.abuse.ch/v1/payload/",
                 "sha256_hash=" + URLEncoder.encode(sha256, StandardCharsets.UTF_8),
                 "payload"
         );
-        cacheIfDefinitive(key, result);
-        return result;
+        return resolvePostLookup(key, item, result, clockMillis.getAsLong());
     }
 
-    private UrlHausResult getValidCached(String key) {
-        CachedItem item = cache.get(key);
-        if (item == null) return null;
-        long now = System.currentTimeMillis();
-        if (now >= item.expiresAtMillis()) {
-            cache.remove(key, item);
-            return null;
-        }
-        return item.result().asCachedHit((item.expiresAtMillis() - now) / 1000L);
-    }
-
-    private void cacheIfDefinitive(String key, UrlHausResult res) {
-        if (res != null && res.lookupStatus().isCompletedTelemetry()) {
+    private UrlHausResult resolvePostLookup(String key, CachedItem priorItem, UrlHausResult liveResult, long now) {
+        if (liveResult != null && liveResult.lookupStatus().isCompletedTelemetry()) {
             if (cache.size() >= MAX_CACHE_ENTRIES) cache.clear();
-            cache.put(key, new CachedItem(res, System.currentTimeMillis() + CACHE_TTL_MS));
+            cache.put(key, new CachedItem(liveResult, now, now + CACHE_TTL_MS, now + STALE_WINDOW_MS));
+            return liveResult;
         }
+        if (priorItem != null && now < priorItem.staleUntilMillis() && isTransientOutage(liveResult)) {
+            long ageSec = Math.max(1L, (now - priorItem.fetchedAtMillis()) / 1000L);
+            return priorItem.result().asStaleFallback(ageSec, liveResult.error());
+        }
+        return liveResult;
+    }
+
+    private static boolean isTransientOutage(UrlHausResult res) {
+        if (res == null || res.lookupStatus() == null) return false;
+        return res.lookupStatus() == LookupStatus.TIMEOUT
+                || res.lookupStatus() == LookupStatus.LOOKUP_FAILED
+                || res.lookupStatus() == LookupStatus.RATE_LIMITED;
     }
 
     private UrlHausResult postQuery(String endpoint, String formBody, String queryType) {
-        String ts = DateTimeFormatter.ISO_INSTANT.format(Instant.now());
+        String ts = DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(clockMillis.getAsLong()));
         long ttlSec = CACHE_TTL_MS / 1000L;
         try {
             RawHttpReply response = transport.postForm(endpoint, formBody);

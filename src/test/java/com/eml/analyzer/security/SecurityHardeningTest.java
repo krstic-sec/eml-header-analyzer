@@ -148,6 +148,7 @@ class SecurityHardeningTest {
         assertThat(props.getProperty("server.address")).isEqualTo("127.0.0.1");
         assertThat(props.getProperty("app.remote.enabled")).isEqualTo("false");
         assertThat(props.getProperty("server.error.include-stacktrace")).isEqualTo("never");
+        assertThat(props.getProperty("app.enrichment.cleartext-geoip-enabled")).contains("false");
 
         Properties remoteProps = PropertiesLoaderUtils.loadProperties(new ClassPathResource("application-remote.properties"));
         assertThat(remoteProps.getProperty("app.remote.enabled")).isEqualTo("true");
@@ -217,6 +218,132 @@ class SecurityHardeningTest {
         remoteFilter.doFilter(remoteSettings, remoteSettingsRes, (rq, rs) -> adminChainCalled.set(true));
         assertThat(remoteSettingsRes.getStatus()).isEqualTo(403);
         assertThat(adminChainCalled).isFalse();
+
+        // SEC-02 regression: GET /api/settings, matrix-parameterized URIs (/api/settings;v=1, /api;x=1/settings/),
+        // and trailing slashes must also be blocked (403) for remote clients even with a valid Bearer token
+        for (String blockedUri : List.of(
+                "/api/settings",
+                "/api/settings/",
+                "/api/settings;v=1",
+                "/api;bypass=1/settings;v=2",
+                "/api//shutdown;x=1/"
+        )) {
+            for (String m : List.of("GET", "PUT", "POST")) {
+                MockHttpServletRequest bypassAttempt = new MockHttpServletRequest(m, blockedUri);
+                bypassAttempt.setRemoteAddr("203.0.113.45");
+                bypassAttempt.addHeader("Authorization", "Bearer " + strongToken);
+                MockHttpServletResponse bypassRes = new MockHttpServletResponse();
+                remoteFilter.doFilter(bypassAttempt, bypassRes, (rq, rs) -> adminChainCalled.set(true));
+                assertThat(bypassRes.getStatus())
+                        .as("Expected 403 for remote %s %s", m, blockedUri)
+                        .isEqualTo(403);
+                assertThat(adminChainCalled).isFalse();
+            }
+        }
+
+        // ENG-01 backend verification: same-origin browser request to remote Web UI (Origin matching scheme://Host)
+        // passes Origin check when authenticated with valid Bearer token, while mismatched Origin fails (403)
+        LocalApiSecurityFilter sameOriginRemoteFilter = new LocalApiSecurityFilter(
+                csrfService, mapper, true, strongToken, "", 8080);
+        sameOriginRemoteFilter.validateConfiguration();
+
+        AtomicBoolean sameOriginCalled = new AtomicBoolean(false);
+        MockHttpServletRequest sameOriginUiReq = new MockHttpServletRequest("POST", "/api/analyze/raw");
+        sameOriginUiReq.setScheme("http");
+        sameOriginUiReq.setRemoteAddr("192.168.1.44");
+        sameOriginUiReq.addHeader("Host", "192.168.1.20:8080");
+        sameOriginUiReq.addHeader("Origin", "http://192.168.1.20:8080");
+        sameOriginUiReq.addHeader("Sec-Fetch-Site", "same-origin");
+        sameOriginUiReq.addHeader("Authorization", "Bearer " + strongToken);
+        MockHttpServletResponse sameOriginUiRes = new MockHttpServletResponse();
+        sameOriginRemoteFilter.doFilter(sameOriginUiReq, sameOriginUiRes, (rq, rs) -> sameOriginCalled.set(true));
+        assertThat(sameOriginCalled).isTrue();
+
+        AtomicBoolean evilRemoteOriginCalled = new AtomicBoolean(false);
+        MockHttpServletRequest evilRemoteOriginReq = new MockHttpServletRequest("POST", "/api/analyze/raw");
+        evilRemoteOriginReq.setScheme("http");
+        evilRemoteOriginReq.setRemoteAddr("192.168.1.44");
+        evilRemoteOriginReq.addHeader("Host", "192.168.1.20:8080");
+        evilRemoteOriginReq.addHeader("Origin", "http://192.168.1.20:3000");
+        evilRemoteOriginReq.addHeader("Authorization", "Bearer " + strongToken);
+        MockHttpServletResponse evilRemoteOriginRes = new MockHttpServletResponse();
+        sameOriginRemoteFilter.doFilter(evilRemoteOriginReq, evilRemoteOriginRes, (rq, rs) -> evilRemoteOriginCalled.set(true));
+        assertThat(evilRemoteOriginRes.getStatus()).isEqualTo(403);
+        assertThat(evilRemoteOriginCalled).isFalse();
+    }
+
+    @Test
+    void remoteWebUiServesInMemoryBearerAuthWithoutPersistentBrowserStorageAndDockerfileRunsVerify() throws Exception {
+        // 1. Static UI assets expose in-memory Bearer authentication controls without ANY persistent browser storage
+        String indexHtml = mvc.perform(get("/index.html"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(indexHtml)
+                .contains("id=\"remoteAuthModal\"")
+                .contains("id=\"remoteBearerInput\"")
+                .contains("type=\"password\"")
+                .contains("id=\"remoteAuthBtn\"")
+                .contains("id=\"clearRemoteTokenBtn\"");
+
+        String appJs = mvc.perform(get("/app.js"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(appJs)
+                .contains("remoteBearerToken: null")
+                .contains("headers.set(\"Authorization\", \"Bearer \" + state.remoteBearerToken)")
+                .contains("handleRemoteAuthRequired")
+                .doesNotContain("localStorage.")
+                .doesNotContain("sessionStorage.")
+                .doesNotContain("window.localStorage")
+                .doesNotContain("window.sessionStorage")
+                .doesNotContain("indexedDB.");
+
+        // 2. Remote browser bootstrap flow: GET /index.html succeeds unauthenticated (200),
+        //    initial GET /api/cases returns 401 WWW-Authenticate: Bearer, and authenticated requests succeed
+        CsrfTokenService csrfService = new CsrfTokenService();
+        String token = "remote-ui-verified-bearer-token-2026";
+        LocalApiSecurityFilter remoteFilter = new LocalApiSecurityFilter(
+                csrfService, mapper, true, token, "", 8080);
+        remoteFilter.validateConfiguration();
+
+        AtomicBoolean staticChain = new AtomicBoolean(false);
+        MockHttpServletRequest uiLoad = new MockHttpServletRequest("GET", "/index.html");
+        uiLoad.setRemoteAddr("10.20.30.40");
+        uiLoad.addHeader("Host", "forensics.internal:8080");
+        MockHttpServletResponse uiLoadRes = new MockHttpServletResponse();
+        remoteFilter.doFilter(uiLoad, uiLoadRes, (rq, rs) -> staticChain.set(true));
+        assertThat(staticChain).isTrue();
+        assertThat(uiLoadRes.getStatus()).isEqualTo(200);
+
+        AtomicBoolean unauthApiChain = new AtomicBoolean(false);
+        MockHttpServletRequest initialCases = new MockHttpServletRequest("GET", "/api/cases");
+        initialCases.setRemoteAddr("10.20.30.40");
+        initialCases.addHeader("Host", "forensics.internal:8080");
+        MockHttpServletResponse initialCasesRes = new MockHttpServletResponse();
+        remoteFilter.doFilter(initialCases, initialCasesRes, (rq, rs) -> unauthApiChain.set(true));
+        assertThat(unauthApiChain).isFalse();
+        assertThat(initialCasesRes.getStatus()).isEqualTo(401);
+        assertThat(initialCasesRes.getHeader("WWW-Authenticate")).contains("Bearer");
+
+        AtomicBoolean authedApiChain = new AtomicBoolean(false);
+        MockHttpServletRequest authedCases = new MockHttpServletRequest("GET", "/api/cases");
+        authedCases.setRemoteAddr("10.20.30.40");
+        authedCases.addHeader("Host", "forensics.internal:8080");
+        authedCases.addHeader("Authorization", "Bearer " + token);
+        MockHttpServletResponse authedCasesRes = new MockHttpServletResponse();
+        remoteFilter.doFilter(authedCases, authedCasesRes, (rq, rs) -> authedApiChain.set(true));
+        assertThat(authedApiChain).isTrue();
+
+        // 3. Dockerfile executes full verification (no -DskipTests) and runs java via exec as PID 1
+        Path dockerfilePath = Path.of("Dockerfile");
+        if (java.nio.file.Files.exists(dockerfilePath)) {
+            String dockerfile = java.nio.file.Files.readString(dockerfilePath, StandardCharsets.UTF_8);
+            assertThat(dockerfile)
+                    .contains("COPY test-samples ./test-samples")
+                    .contains("RUN mvn -B clean verify")
+                    .doesNotContain("-DskipTests")
+                    .contains("exec java $JAVA_OPTS -jar /app/app.jar");
+        }
     }
 
     // =========================================================================
@@ -488,7 +615,7 @@ class SecurityHardeningTest {
     }
 
     @Test
-    void responseSizeLimitsAbortOversizedResponsesInPinnedTransportAndHttpClientSubscriber() {
+    void responseSizeLimitsAbortOversizedResponsesInPinnedTransportAndHttpClientSubscriber() throws Exception {
         SsrfSafeUrlChecker.DnsResolver publicDns = host ->
                 new InetAddress[]{InetAddress.getByAddress(host, new byte[]{93, (byte) 184, (byte) 216, 34})};
 
@@ -531,6 +658,45 @@ class SecurityHardeningTest {
         sub.onNext(List.of(ByteBuffer.wrap(new byte[256])));
         assertThat(cancelled.get()).isTrue();
         assertThat(sub.getBody().toCompletableFuture()).isCompletedExceptionally();
+
+        // 4. SEC-01 regression: signed 32-bit integer overflow in chunked Transfer-Encoding (total=1 + 0x7fffffff)
+        // must fail immediately with IOException without attempting a 2.14 GB byte[] allocation
+        byte[] overflowChunked = ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                + "1\r\nA\r\n7fffffff\r\n").getBytes(StandardCharsets.ISO_8859_1);
+        SsrfSafeUrlChecker chunkOverflowChecker = new SsrfSafeUrlChecker(
+                publicDns,
+                (addr, port, timeout) -> new FakeConnectedSocket(addr, overflowChunked, new ByteArrayOutputStream()),
+                (SSLSocketFactory) SSLSocketFactory.getDefault()
+        );
+        assertThatThrownBy(() -> chunkOverflowChecker.fetchGetSafely("http://public.example/chunk-overflow", Map.of(), 1024))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("Chunked HTTP response exceeded safety limit");
+
+        // 5. SEC-01 regression: multi-chunk response exceeding maxBytes without overflow is rejected cleanly
+        byte[] multiChunkFlood = ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                + "50\r\n" + "A".repeat(80) + "\r\n"
+                + "50\r\n" + "B".repeat(80) + "\r\n0\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1);
+        SsrfSafeUrlChecker multiChunkChecker = new SsrfSafeUrlChecker(
+                publicDns,
+                (addr, port, timeout) -> new FakeConnectedSocket(addr, multiChunkFlood, new ByteArrayOutputStream()),
+                (SSLSocketFactory) SSLSocketFactory.getDefault()
+        );
+        assertThatThrownBy(() -> multiChunkChecker.fetchGetSafely("http://public.example/chunk-limit", Map.of(), 128))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("Chunked HTTP response exceeded safety limit");
+
+        // 6. Valid multi-chunk transfer continues to reassemble body bytes accurately
+        byte[] validChunked = ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                + "4\r\nWiki\r\n5;ext=1\r\npedia\r\n0\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1);
+        SsrfSafeUrlChecker validChunkChecker = new SsrfSafeUrlChecker(
+                publicDns,
+                (addr, port, timeout) -> new FakeConnectedSocket(addr, validChunked, new ByteArrayOutputStream()),
+                (SSLSocketFactory) SSLSocketFactory.getDefault()
+        );
+        SsrfSafeUrlChecker.PinnedHttpResponse okChunked =
+                validChunkChecker.fetchGetSafely("http://public.example/chunk-ok", Map.of(), 1024);
+        assertThat(okChunked.statusCode()).isEqualTo(200);
+        assertThat(okChunked.body()).isEqualTo("Wikipedia");
     }
 
     @Test
@@ -630,6 +796,134 @@ class SecurityHardeningTest {
                 .andExpect(header().string("X-Frame-Options", "DENY"))
                 .andExpect(header().string("Referrer-Policy", "no-referrer"))
                 .andExpect(header().exists("Content-Security-Policy"));
+
+        // 9. SEC-05 regression: Cross-port localhost Origin & Referer (e.g. rogue app on :3000 targeting :8080) -> 403,
+        // while matching local port (both default :8080 and custom --server.port=:9443) is permitted
+        mvc.perform(post("/api/analyze/raw")
+                        .header("X-CSRF-Token", csrf)
+                        .header("Host", "localhost:8080")
+                        .header("Origin", "http://localhost:3000")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"rawHeaders\":\"From: a@b.example\\r\\nTo: c@d.example\\r\\n\\r\\nhi\"}"))
+                .andExpect(status().isForbidden());
+
+        mvc.perform(get("/api/cases")
+                        .header("Host", "127.0.0.1:8080")
+                        .header("Referer", "http://127.0.0.1:5173/attack.html"))
+                .andExpect(status().isForbidden());
+
+        mvc.perform(get("/api/cases")
+                        .header("Host", "localhost:8080")
+                        .header("Origin", "http://localhost:8080"))
+                .andExpect(status().isOk());
+
+        // Custom server port (e.g. --server.port=9443) permits same-port Origin and rejects :8080 Origin
+        CsrfTokenService customCsrf = new CsrfTokenService();
+        LocalApiSecurityFilter customPortFilter = new LocalApiSecurityFilter(
+                customCsrf, mapper, false, "", "", 9443);
+        AtomicBoolean customPortAllowed = new AtomicBoolean(false);
+        MockHttpServletRequest okCustomPort = new MockHttpServletRequest("POST", "/api/cases");
+        okCustomPort.setRemoteAddr("127.0.0.1");
+        okCustomPort.addHeader("Host", "127.0.0.1:9443");
+        okCustomPort.addHeader("Origin", "http://127.0.0.1:9443");
+        okCustomPort.addHeader("X-CSRF-Token", customCsrf.getToken());
+        MockHttpServletResponse okCustomRes = new MockHttpServletResponse();
+        customPortFilter.doFilter(okCustomPort, okCustomRes, (rq, rs) -> customPortAllowed.set(true));
+        assertThat(customPortAllowed).isTrue();
+
+        AtomicBoolean wrongCustomPortAllowed = new AtomicBoolean(false);
+        MockHttpServletRequest badCustomPort = new MockHttpServletRequest("POST", "/api/cases");
+        badCustomPort.setRemoteAddr("127.0.0.1");
+        badCustomPort.addHeader("Host", "127.0.0.1:9443");
+        badCustomPort.addHeader("Origin", "http://127.0.0.1:8080");
+        badCustomPort.addHeader("X-CSRF-Token", customCsrf.getToken());
+        MockHttpServletResponse badCustomRes = new MockHttpServletResponse();
+        customPortFilter.doFilter(badCustomPort, badCustomRes, (rq, rs) -> wrongCustomPortAllowed.set(true));
+        assertThat(badCustomRes.getStatus()).isEqualTo(403);
+        assertThat(wrongCustomPortAllowed).isFalse();
+
+        // 10. SEC-02 regression: matrix parameter on local API endpoint is also rejected (403)
+        mvc.perform(get("/api/cases;matrix=1"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void localConfigAppliesRestrictivePermissionsAndDesktopControllerEnforcesLoopbackAndSafePortProbe(
+            @TempDir Path tempCfgDir
+    ) throws Exception {
+        // SEC-04: LocalConfigService writes config.json with owner-only permissions and redacts non-home absolute paths
+        Path cfgPath = tempCfgDir.resolve("config.json");
+        com.eml.analyzer.service.LocalConfigService cfgSvc = new com.eml.analyzer.service.LocalConfigService(
+                cfgPath.toString(), tempCfgDir.toString(), "", "", mapper);
+        com.eml.analyzer.service.LocalConfigService.SettingsStatus st =
+                cfgSvc.updateSettings("vt_secret_key_abcdef1234", "ab_secret_key_987654", false, false);
+        assertThat(java.nio.file.Files.exists(cfgPath)).isTrue();
+        assertThat(cfgPath.toFile().canRead()).isTrue();
+        assertThat(cfgPath.toFile().canWrite()).isTrue();
+        java.nio.file.attribute.PosixFileAttributeView posix =
+                java.nio.file.Files.getFileAttributeView(cfgPath, java.nio.file.attribute.PosixFileAttributeView.class);
+        if (posix != null) {
+            assertThat(java.nio.file.attribute.PosixFilePermissions.toString(posix.readAttributes().permissions()))
+                    .isEqualTo("rw-------");
+        }
+        // Non-home temp directory path should not expose full root parent hierarchy
+        if (!tempCfgDir.toAbsolutePath().normalize().startsWith(Path.of(System.getProperty("user.home")).toAbsolutePath().normalize())) {
+            assertThat(st.dataDirectory()).startsWith("[DATA_DIR]/");
+        }
+
+        // SEC-02 defense-in-depth: DesktopSystemController directly blocks non-loopback callers on getSettings & updateSettings
+        com.eml.analyzer.controller.DesktopSystemController desktopCtrl =
+                new com.eml.analyzer.controller.DesktopSystemController(cfgSvc, new CsrfTokenService(), null, true, true);
+        MockHttpServletRequest remoteCaller = new MockHttpServletRequest("PUT", "/api/settings");
+        remoteCaller.setRemoteAddr("198.51.100.77");
+        assertThatThrownBy(() -> desktopCtrl.getSettings(remoteCaller))
+                .isInstanceOf(SecurityException.class);
+        assertThatThrownBy(() -> desktopCtrl.updateSettings(
+                new com.eml.analyzer.controller.DesktopSystemController.UpdateSettingsRequest("evil", null, false, false),
+                remoteCaller))
+                .isInstanceOf(SecurityException.class);
+
+        // SEC-07: EmlHeaderAnalyzerApplication port probe distinguishes unrelated port-8080 listeners from EML.FORENSICS
+        // and disables desktop mode under remote/headless arguments
+        assertThat(com.eml.analyzer.EmlHeaderAnalyzerApplication.resolvePort(new String[]{"--server.port=9123"}))
+                .isEqualTo(9123);
+        assertThat(com.eml.analyzer.EmlHeaderAnalyzerApplication.isDesktopModeEnabled(
+                new String[]{"--spring.profiles.active=remote"})).isFalse();
+        assertThat(com.eml.analyzer.EmlHeaderAnalyzerApplication.isDesktopModeEnabled(
+                new String[]{"--app.desktop.open-browser=false"})).isFalse();
+
+        // Ephemeral server simulating an unrelated local service (e.g. Jenkins / generic HTTP server) -> returns false
+        try (java.net.ServerSocket unrelatedServer = new java.net.ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))) {
+            int port = unrelatedServer.getLocalPort();
+            Thread t = new Thread(() -> {
+                try (Socket client = unrelatedServer.accept()) {
+                    client.getOutputStream().write(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html>Unrelated App</html>"
+                                    .getBytes(StandardCharsets.US_ASCII));
+                } catch (IOException ignored) {
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+            assertThat(com.eml.analyzer.EmlHeaderAnalyzerApplication.isRunningEmlForensicsInstance(port)).isFalse();
+        }
+
+        // Ephemeral server returning genuine EML.FORENSICS /api/security/csrf fingerprint -> returns true
+        try (java.net.ServerSocket forensicsServer = new java.net.ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))) {
+            int port = forensicsServer.getLocalPort();
+            Thread t = new Thread(() -> {
+                try (Socket client = forensicsServer.accept()) {
+                    client.getOutputStream().write(
+                            ("HTTP/1.1 200 OK\r\nSet-Cookie: EML-CSRF-TOKEN=abc; Path=/; SameSite=Strict\r\n"
+                                    + "Content-Type: application/json\r\n\r\n{\"csrfToken\":\"abc\"}")
+                                    .getBytes(StandardCharsets.US_ASCII));
+                } catch (IOException ignored) {
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+            assertThat(com.eml.analyzer.EmlHeaderAnalyzerApplication.isRunningEmlForensicsInstance(port)).isTrue();
+        }
     }
 
     // =========================================================================

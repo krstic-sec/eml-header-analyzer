@@ -51,6 +51,15 @@ public record VirusTotalResult(
         );
     }
 
+    public VirusTotalResult asStaleFallback(long ageSeconds, String outageReason) {
+        return new VirusTotalResult(
+                enabled, queried, found, LookupStatus.STALE, targetType, targetValue,
+                malicious, suspicious, harmless, undetected, totalEngines, reportUrl,
+                "Stale cached result (age " + ageSeconds + "s, prior=" + lookupStatus + ") retained during provider outage: " + outageReason,
+                lookupTimestamp, true, 0L
+        );
+    }
+
     public static VirusTotalResult disabled(String targetType, String targetValue) {
         return new VirusTotalResult(false, false, false, LookupStatus.DISABLED, targetType, targetValue,
                 0, 0, 0, 0, 0, null, "VT_API_KEY not configured");

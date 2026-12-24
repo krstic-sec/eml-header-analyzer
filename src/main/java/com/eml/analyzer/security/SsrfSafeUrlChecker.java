@@ -521,35 +521,44 @@ public class SsrfSafeUrlChecker {
     }
 
     private static String readFixedBytes(InputStream in, int length) throws IOException {
-        byte[] data = new byte[length];
-        int offset = 0;
-        while (offset < length) {
-            int n = in.read(data, offset, length - offset);
+        if (length <= 0) {
+            return "";
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(length, 4096));
+        byte[] buf = new byte[Math.min(length, 4096)];
+        int remaining = length;
+        while (remaining > 0) {
+            int n = in.read(buf, 0, Math.min(buf.length, remaining));
             if (n == -1) {
                 break;
             }
-            offset += n;
+            out.write(buf, 0, n);
+            remaining -= n;
         }
-        return new String(data, 0, offset, StandardCharsets.UTF_8);
+        return out.toString(StandardCharsets.UTF_8);
     }
 
     private static String readBoundedToEof(InputStream in, int maxBytes) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(maxBytes, 8192));
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(Math.max(maxBytes, 0), 8192));
         byte[] buf = new byte[4096];
         int total = 0;
         int n;
         while ((n = in.read(buf)) != -1) {
-            total += n;
-            if (total > maxBytes) {
+            if (n > maxBytes - total) {
                 throw new IOException("HTTP response body exceeded safety limit of " + maxBytes + " bytes.");
             }
+            total += n;
             out.write(buf, 0, n);
         }
         return out.toString(StandardCharsets.UTF_8);
     }
 
     private static String readChunkedBody(InputStream in, int maxBytes) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(4096);
+        if (maxBytes < 0) {
+            throw new IOException("Invalid negative maxBytes limit.");
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(Math.max(maxBytes, 64), 4096));
+        byte[] scratch = new byte[Math.min(Math.max(maxBytes, 64), 4096)];
         int[] lineCounter = new int[]{0};
         int total = 0;
         while (true) {
@@ -572,17 +581,18 @@ public class SsrfSafeUrlChecker {
             if (chunkSize == 0) {
                 break;
             }
-            if (total + chunkSize > maxBytes) {
+            if (chunkSize > maxBytes - total) {
                 throw new IOException("Chunked HTTP response exceeded safety limit of " + maxBytes + " bytes.");
             }
-            byte[] chunk = new byte[chunkSize];
-            int off = 0;
-            while (off < chunkSize) {
-                int r = in.read(chunk, off, chunkSize - off);
-                if (r == -1) throw new EOFException("Unexpected EOF inside HTTP chunk.");
-                off += r;
+            int remaining = chunkSize;
+            while (remaining > 0) {
+                int r = in.read(scratch, 0, Math.min(scratch.length, remaining));
+                if (r == -1) {
+                    throw new EOFException("Unexpected EOF inside HTTP chunk.");
+                }
+                out.write(scratch, 0, r);
+                remaining -= r;
             }
-            out.write(chunk, 0, chunkSize);
             total += chunkSize;
             // Consume trailing CRLF after chunk payload
             readHeaderLine(in, lineCounter);

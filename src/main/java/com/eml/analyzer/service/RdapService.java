@@ -25,6 +25,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 
 @Service
@@ -38,11 +39,18 @@ public class RdapService {
 
     private static final int MAX_CACHE_ENTRIES = 1_024;
     public static final long CACHE_TTL_MS = 300_000L;
+    public static final long STALE_WINDOW_MS = 3_600_000L;
 
-    private record CachedItem(RdapDomainInfo info, long expiresAtMillis) {}
+    private record CachedItem(
+            RdapDomainInfo info,
+            long fetchedAtMillis,
+            long freshUntilMillis,
+            long staleUntilMillis
+    ) {}
 
     private final ObjectMapper objectMapper;
     private final SsrfSafeUrlChecker urlChecker;
+    private final LongSupplier clockMillis;
     private final Map<String, CachedItem> cache = new ConcurrentHashMap<>();
     private final boolean liveEnabled;
 
@@ -52,25 +60,36 @@ public class RdapService {
             SsrfSafeUrlChecker urlChecker,
             @Value("${app.enrichment.live-enabled:true}") boolean liveEnabled
     ) {
+        this(objectMapper, urlChecker, liveEnabled, System::currentTimeMillis);
+    }
+
+    public RdapService(
+            ObjectMapper objectMapper,
+            SsrfSafeUrlChecker urlChecker,
+            boolean liveEnabled,
+            LongSupplier clockMillis
+    ) {
         this.objectMapper = objectMapper;
         this.urlChecker = urlChecker;
         this.liveEnabled = liveEnabled;
+        this.clockMillis = clockMillis != null ? clockMillis : System::currentTimeMillis;
     }
 
     public RdapService(ObjectMapper objectMapper, SsrfSafeUrlChecker urlChecker) {
-        this(objectMapper, urlChecker, true);
+        this(objectMapper, urlChecker, true, System::currentTimeMillis);
     }
 
     public RdapService(ObjectMapper objectMapper) {
-        this(objectMapper, new SsrfSafeUrlChecker(), true);
+        this(objectMapper, new SsrfSafeUrlChecker(), true, System::currentTimeMillis);
     }
 
     public RdapService(ObjectMapper objectMapper, boolean liveEnabled) {
-        this(objectMapper, new SsrfSafeUrlChecker(), liveEnabled);
+        this(objectMapper, new SsrfSafeUrlChecker(), liveEnabled, System::currentTimeMillis);
     }
 
     public RdapDomainInfo lookupDomain(String sourceField, String domain, boolean airGapped) {
-        String nowIso = DateTimeFormatter.ISO_INSTANT.format(Instant.now());
+        long nowMs = clockMillis.getAsLong();
+        String nowIso = DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(nowMs));
         if (domain == null || domain.isBlank()) {
             return new RdapDomainInfo(sourceField, null, false, false, LookupStatus.NOT_APPLICABLE, null, null, false, null, nowIso, "No domain present");
         }
@@ -87,18 +106,20 @@ public class RdapService {
         }
 
         CachedItem cachedItem = cache.get(asciiRoot);
-        long nowMs = System.currentTimeMillis();
         if (cachedItem != null) {
-            if (nowMs < cachedItem.expiresAtMillis()) {
+            if (nowMs < cachedItem.freshUntilMillis()) {
                 RdapDomainInfo c = cachedItem.info();
-                long remSec = (cachedItem.expiresAtMillis() - nowMs) / 1000L;
+                long remSec = (cachedItem.freshUntilMillis() - nowMs) / 1000L;
                 return new RdapDomainInfo(
                         sourceField, c.domain(), c.queried(), c.found(), c.lookupStatus(),
                         c.registrationDate(), c.ageDays(), c.newlyRegistered(), c.registrar(),
                         c.lookupTimestamp(), c.error(), true, remSec
                 );
             }
-            cache.remove(asciiRoot, cachedItem);
+            if (nowMs >= cachedItem.staleUntilMillis()) {
+                cache.remove(asciiRoot, cachedItem);
+                cachedItem = null;
+            }
         }
 
         long ttlSec = CACHE_TTL_MS / 1000L;
@@ -112,12 +133,13 @@ public class RdapService {
             if (response.statusCode() == 404) {
                 RdapDomainInfo nf = new RdapDomainInfo(sourceField, asciiRoot, true, false, LookupStatus.NO_RESULT,
                         null, null, false, null, nowIso, "Domain not found in RDAP", false, ttlSec);
-                putCacheBounded(asciiRoot, nf);
+                putCacheBounded(asciiRoot, nf, clockMillis.getAsLong());
                 return nf;
             }
             if (response.statusCode() == 429) {
-                return new RdapDomainInfo(sourceField, asciiRoot, true, false, LookupStatus.RATE_LIMITED,
-                        null, null, false, null, nowIso, "RDAP rate limited (HTTP 429)", false, null);
+                return fallbackOrResult(sourceField, cachedItem, clockMillis.getAsLong(),
+                        new RdapDomainInfo(sourceField, asciiRoot, true, false, LookupStatus.RATE_LIMITED,
+                                null, null, false, null, nowIso, "RDAP rate limited (HTTP 429)", false, null));
             }
             if (response.statusCode() == 200 && response.body() != null && !response.body().isBlank()) {
                 JsonNode json = objectMapper.readTree(response.body());
@@ -143,31 +165,42 @@ public class RdapService {
                         regDateStr == null ? "Registration event omitted by registry RDAP response" : null,
                         false, ttlSec
                 );
-                putCacheBounded(asciiRoot, info);
+                putCacheBounded(asciiRoot, info, clockMillis.getAsLong());
                 return info;
             }
-            // Do not cache transient HTTP failures
-            return new RdapDomainInfo(sourceField, asciiRoot, true, false, LookupStatus.LOOKUP_FAILED,
-                    null, null, false, null, nowIso, "RDAP HTTP " + response.statusCode(), false, null);
+            // Do not overwrite prior cached RDAP records on transient HTTP failures
+            return fallbackOrResult(sourceField, cachedItem, clockMillis.getAsLong(),
+                    new RdapDomainInfo(sourceField, asciiRoot, true, false, LookupStatus.LOOKUP_FAILED,
+                            null, null, false, null, nowIso, "RDAP HTTP " + response.statusCode(), false, null));
         } catch (SocketTimeoutException te) {
             log.debug("RDAP lookup timed out for {}: {}", asciiRoot, te.toString());
-            return new RdapDomainInfo(sourceField, asciiRoot, true, false, LookupStatus.TIMEOUT,
-                    null, null, false, null, nowIso, "RDAP request timed out", false, null);
+            return fallbackOrResult(sourceField, cachedItem, clockMillis.getAsLong(),
+                    new RdapDomainInfo(sourceField, asciiRoot, true, false, LookupStatus.TIMEOUT,
+                            null, null, false, null, nowIso, "RDAP request timed out", false, null));
         } catch (SecurityException se) {
             log.warn("RDAP redirect blocked by SSRF guard for domain {}: {}", asciiRoot, se.getMessage());
             return new RdapDomainInfo(sourceField, asciiRoot, true, false, LookupStatus.LOOKUP_FAILED,
                     null, null, false, null, nowIso, "RDAP redirect blocked by SSRF policy", false, null);
         } catch (Exception e) {
             log.debug("RDAP lookup failed for {}: {}", asciiRoot, e.toString());
-            return new RdapDomainInfo(sourceField, asciiRoot, true, false, LookupStatus.LOOKUP_FAILED,
-                    null, null, false, null, nowIso, "RDAP lookup failed: " + e.getClass().getSimpleName(), false, null);
+            return fallbackOrResult(sourceField, cachedItem, clockMillis.getAsLong(),
+                    new RdapDomainInfo(sourceField, asciiRoot, true, false, LookupStatus.LOOKUP_FAILED,
+                            null, null, false, null, nowIso, "RDAP lookup failed: " + e.getClass().getSimpleName(), false, null));
         }
     }
 
-    private void putCacheBounded(String key, RdapDomainInfo val) {
+    private static RdapDomainInfo fallbackOrResult(String sourceField, CachedItem priorItem, long now, RdapDomainInfo liveError) {
+        if (priorItem != null && now < priorItem.staleUntilMillis()) {
+            long ageSec = Math.max(1L, (now - priorItem.fetchedAtMillis()) / 1000L);
+            return priorItem.info().asStaleFallback(sourceField, ageSec, liveError.error());
+        }
+        return liveError;
+    }
+
+    private void putCacheBounded(String key, RdapDomainInfo val, long now) {
         if (val != null && val.lookupStatus().isCompletedTelemetry()) {
             if (cache.size() >= MAX_CACHE_ENTRIES) cache.clear();
-            cache.put(key, new CachedItem(val, System.currentTimeMillis() + CACHE_TTL_MS));
+            cache.put(key, new CachedItem(val, now, now + CACHE_TTL_MS, now + STALE_WINDOW_MS));
         }
     }
 
